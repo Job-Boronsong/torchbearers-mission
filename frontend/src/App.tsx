@@ -9,6 +9,7 @@ import {
   loadContact,
   loadDonate,
   loadHome,
+  loadMissionaryReports,
   loadProjectDetail,
   loadProjects,
   loadUnsubscribe,
@@ -26,6 +27,7 @@ const Contact = lazy(loadContact);
 const Donate = lazy(loadDonate);
 const Volunteer = lazy(loadVolunteer);
 const Unsubscribe = lazy(loadUnsubscribe);
+const MissionaryReports = lazy(loadMissionaryReports);
 
 const PageLoading = () => (
   <div
@@ -59,6 +61,7 @@ function App() {
           <Route path="/donate" element={<Donate />} />
           <Route path="/volunteer" element={<Volunteer />} />
           <Route path="/newsletter/unsubscribe/:token" element={<Unsubscribe />} />
+          <Route path="/missionary/reports" element={<MissionaryReports />} />
         </Routes>
       </Suspense>
     </Layout>

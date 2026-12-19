@@ -347,6 +347,7 @@ JAZZMIN_SETTINGS = {
         "core.FooterContent":        "fas fa-shoe-prints",
         "core.CarouselSlide":        "fas fa-images",
         "core.LoginAudit":           "fas fa-shield-alt",
+        "core.DiscipleshipReport":   "fas fa-clipboard-list",
     },
 
     "default_icon_parents": "fas fa-chevron-circle-right",

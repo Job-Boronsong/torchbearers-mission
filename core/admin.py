@@ -36,7 +36,12 @@ from .models import (
     Article,
     CarouselSlide,
     LoginAudit,
+    DiscipleshipReport,
+    MANDATORY_INDICATOR_FIELDS,
+    OPTIONAL_INDICATOR_FIELDS,
+    NARRATIVE_INDICATOR_FIELDS,
 )
+from .report_api_views import user_can_review_reports
 
 from django.contrib.admin import AdminSite
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
@@ -45,14 +50,19 @@ from .models import UserProfile
 
 
 # =====================================================
-# USER PROFILE INLINE — force password change flag
+# USER PROFILE INLINE — security & missionary reporting roles
 # =====================================================
 class UserProfileInline(admin.StackedInline):
     model = UserProfile
     can_delete = False
-    verbose_name = "Security Settings"
-    verbose_name_plural = "Security Settings"
-    fields = ("must_change_password",)
+    verbose_name = "Security & Reporting Access"
+    verbose_name_plural = "Security & Reporting Access"
+    fields = (
+        "must_change_password",
+        "is_missionary",
+        "is_report_reviewer",
+        "default_ministry_context",
+    )
 
 
 class UserAdmin(BaseUserAdmin):
@@ -501,3 +511,105 @@ class NewsletterAdmin(admin.ModelAdmin):
 
     open_count.short_description = "Opens"
     click_count.short_description = "Clicks"
+
+
+# =====================================================
+# DISCIPLESHIP REPORTS (Authorized Reviewers Only)
+# =====================================================
+@admin.register(DiscipleshipReport)
+class DiscipleshipReportAdmin(admin.ModelAdmin):
+    list_display = (
+        "reporting_period_display",
+        "missionary_display",
+        "church_context",
+        "status",
+        "submitted_at",
+        "reviewed_by",
+    )
+    list_filter = ("status", "reporting_period", "submitted_at")
+    search_fields = (
+        "missionary_name",
+        "church_context",
+        "missionary__username",
+        "missionary__first_name",
+        "missionary__last_name",
+    )
+    ordering = ("-reporting_period", "-submitted_at")
+    readonly_fields = (
+        "missionary",
+        "missionary_name",
+        "reporting_period",
+        "church_context",
+        "submitted_at",
+        "reviewed_by",
+        "reviewed_at",
+        "created_at",
+        "updated_at",
+        *MANDATORY_INDICATOR_FIELDS,
+        *OPTIONAL_INDICATOR_FIELDS,
+        *NARRATIVE_INDICATOR_FIELDS,
+    )
+    fieldsets = (
+        ("Reporting Context", {
+            "fields": (
+                "missionary",
+                "missionary_name",
+                "reporting_period",
+                "church_context",
+                "submitted_at",
+            )
+        }),
+        ("Mandatory Indicators (14)", {
+            "fields": MANDATORY_INDICATOR_FIELDS,
+        }),
+        ("Optional Indicators (14)", {
+            "fields": OPTIONAL_INDICATOR_FIELDS,
+        }),
+        ("Narrative Indicators (4)", {
+            "fields": NARRATIVE_INDICATOR_FIELDS,
+        }),
+        ("Mission Review", {
+            "fields": ("status", "reviewer_notes", "reviewed_by", "reviewed_at"),
+        }),
+    )
+
+    def reporting_period_display(self, obj):
+        return obj.reporting_period_str
+    reporting_period_display.short_description = "Reporting Period"
+    reporting_period_display.admin_order_field = "reporting_period"
+
+    def missionary_display(self, obj):
+        return obj.missionary_name or obj.missionary.get_full_name() or obj.missionary.username
+    missionary_display.short_description = "Missionary"
+
+    def has_module_permission(self, request):
+        return user_can_review_reports(request.user)
+
+    def has_view_permission(self, request, obj=None):
+        return user_can_review_reports(request.user)
+
+    def has_change_permission(self, request, obj=None):
+        return user_can_review_reports(request.user)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return bool(request.user and request.user.is_superuser)
+
+    def get_queryset(self, request):
+        qs = super().get_queryset(request).select_related("missionary", "reviewed_by")
+        if not user_can_review_reports(request.user):
+            return qs.none()
+        return qs.filter(
+            status__in=(
+                DiscipleshipReport.STATUS_SUBMITTED,
+                DiscipleshipReport.STATUS_REVIEWED,
+            )
+        )
+
+    def save_model(self, request, obj, form, change):
+        if obj.status == DiscipleshipReport.STATUS_REVIEWED:
+            obj.reviewed_by = request.user
+            obj.reviewed_at = timezone.now()
+        super().save_model(request, obj, form, change)

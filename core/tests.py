@@ -1,18 +1,24 @@
+from datetime import date
+import json
 from io import BytesIO
 import tempfile
 from unittest.mock import Mock, patch
 
-from django.test import TestCase, override_settings
+from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from django.contrib.auth import get_user_model
 from django.contrib.admin.models import LogEntry, ADDITION, DELETION
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.utils import timezone
 from PIL import Image
 
 from .models import (
+    DiscipleshipReport,
     Donation,
+    LoginAudit,
+    MANDATORY_INDICATOR_FIELDS,
     Newsletter,
     NewsletterAllowedDomain,
     NewsletterClick,
@@ -469,3 +475,390 @@ class CKEditorImageUploadTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()["url"].endswith("project-paragraph.jpg"))
+
+
+class DiscipleshipReportingSecurityAndWorkflowTests(TestCase):
+    def setUp(self):
+        User = get_user_model()
+        self.missionary_a = User.objects.create_user(
+            username="missionary_a",
+            email="a@torchbearersmission.org",
+            first_name="Kwame",
+            last_name="Mensah",
+            password="StrongPassword!123",
+        )
+        UserProfile.objects.filter(user=self.missionary_a).update(
+            must_change_password=False,
+            is_missionary=True,
+            is_report_reviewer=False,
+            default_ministry_context="Accra Central Fellowship",
+        )
+
+        self.missionary_b = User.objects.create_user(
+            username="missionary_b",
+            email="b@torchbearersmission.org",
+            first_name="Abena",
+            last_name="Owusu",
+            password="StrongPassword!123",
+        )
+        UserProfile.objects.filter(user=self.missionary_b).update(
+            must_change_password=False,
+            is_missionary=True,
+            is_report_reviewer=False,
+        )
+
+        self.reviewer = User.objects.create_user(
+            username="mission_reviewer",
+            email="reviewer@torchbearersmission.org",
+            first_name="Rev",
+            last_name="Director",
+            password="StrongPassword!123",
+            is_staff=True,
+        )
+        UserProfile.objects.filter(user=self.reviewer).update(
+            must_change_password=False,
+            is_missionary=False,
+            is_report_reviewer=True,
+        )
+
+        self.regular_staff = User.objects.create_user(
+            username="blog_editor",
+            email="editor@torchbearersmission.org",
+            password="StrongPassword!123",
+            is_staff=True,
+        )
+        UserProfile.objects.filter(user=self.regular_staff).update(
+            must_change_password=False,
+            is_missionary=False,
+            is_report_reviewer=False,
+        )
+
+        self.locked_password_missionary = User.objects.create_user(
+            username="new_missionary",
+            email="new@torchbearersmission.org",
+            password="StrongPassword!123",
+        )
+        UserProfile.objects.filter(user=self.locked_password_missionary).update(
+            must_change_password=True,
+            is_missionary=True,
+        )
+
+        today = timezone.localdate()
+        self.current_period = today.strftime("%Y-%m")
+        if today.month == 1:
+            self.previous_period = f"{today.year - 1}-12"
+        else:
+            self.previous_period = f"{today.year}-{today.month - 1:02d}"
+        if today.month == 12:
+            self.future_period = f"{today.year + 1}-01"
+        else:
+            self.future_period = f"{today.year}-{today.month + 1:02d}"
+
+    def _complete_payload(self, *, period=None, action="submit", zero_all=False):
+        mandatory = {
+            field: (0 if zero_all else idx + 1)
+            for idx, field in enumerate(MANDATORY_INDICATOR_FIELDS)
+        }
+        return {
+            "action": action,
+            "reporting_period": period or self.current_period,
+            "missionary_name": "Kwame Mensah",
+            "church_context": "Accra Central Fellowship",
+            "mandatory": mandatory,
+            "optional": {
+                "further_engagement": 0,
+                "new_believers_attending": None,
+                "foundational_lessons": 4,
+            },
+            "narrative": {
+                "testimonies": "Two families completed discipleship foundations.",
+                "challenges": "Heavy rains delayed midweek sessions.",
+                "pastoral_support": "One household needs counseling follow-up.",
+                "next_month_plans": "Launch a new community Bible study group.",
+            },
+        }
+
+    def test_unauthenticated_users_cannot_read_submit_or_review_reports(self):
+        endpoints = [
+            ("get", reverse("api_missionary_reports")),
+            ("post", reverse("api_missionary_reports")),
+            ("get", reverse("api_review_reports")),
+        ]
+        for method, url in endpoints:
+            with self.subTest(method=method, url=url):
+                if method == "get":
+                    response = self.client.get(url)
+                else:
+                    response = getattr(self.client, method)(
+                        url,
+                        data=json.dumps({}),
+                        content_type="application/json",
+                    )
+                self.assertEqual(response.status_code, 401)
+                self.assertIn("no-store", response["Cache-Control"])
+
+    def test_csrf_is_enforced_on_login_and_report_submission(self):
+        csrf_client = Client(enforce_csrf_checks=True)
+        login_url = reverse("api_auth_login")
+
+        rejected = csrf_client.post(
+            login_url,
+            data=json.dumps({
+                "username": "missionary_a",
+                "password": "StrongPassword!123",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(rejected.status_code, 403)
+
+        csrf_resp = csrf_client.get(reverse("api_auth_csrf"))
+        self.assertEqual(csrf_resp.status_code, 200)
+        token = csrf_client.cookies["csrftoken"].value
+
+        ok = csrf_client.post(
+            login_url,
+            data=json.dumps({
+                "username": "missionary_a",
+                "password": "StrongPassword!123",
+            }),
+            content_type="application/json",
+            HTTP_X_CSRFTOKEN=token,
+        )
+        self.assertEqual(ok.status_code, 200)
+        self.assertTrue(ok.json()["authenticated"])
+        self.assertTrue(ok.json()["user"]["can_submit_reports"])
+        self.assertTrue(
+            LoginAudit.objects.filter(user=self.missionary_a, successful=True).exists()
+        )
+
+        # Logout clears session
+        logout_token = csrf_client.cookies["csrftoken"].value
+        logout_resp = csrf_client.post(
+            reverse("api_auth_logout"),
+            HTTP_X_CSRFTOKEN=logout_token,
+        )
+        self.assertEqual(logout_resp.status_code, 200)
+        after_logout = csrf_client.get(reverse("api_missionary_reports"))
+        self.assertEqual(after_logout.status_code, 401)
+
+    def test_forced_password_change_blocks_report_api_with_json_403(self):
+        self.client.force_login(self.locked_password_missionary)
+
+        me = self.client.get(reverse("api_auth_me"))
+        self.assertEqual(me.status_code, 200)
+        self.assertTrue(me.json()["user"]["must_change_password"])
+        self.assertFalse(me.json()["user"]["can_submit_reports"])
+
+        reports = self.client.get(reverse("api_missionary_reports"))
+        self.assertEqual(reports.status_code, 403)
+        self.assertTrue(reports.json()["must_change_password"])
+
+    def test_non_missionary_staff_cannot_access_missionary_or_reviewer_endpoints(self):
+        self.client.force_login(self.regular_staff)
+
+        self.assertEqual(self.client.get(reverse("api_missionary_reports")).status_code, 403)
+        self.assertEqual(
+            self.client.post(
+                reverse("api_missionary_reports"),
+                data=json.dumps(self._complete_payload()),
+                content_type="application/json",
+            ).status_code,
+            403,
+        )
+        self.assertEqual(self.client.get(reverse("api_review_reports")).status_code, 403)
+
+    def test_zero_is_accepted_and_distinct_from_blank(self):
+        self.client.force_login(self.missionary_a)
+
+        # Blank mandatory indicator rejected on submit
+        incomplete = self._complete_payload(zero_all=True)
+        incomplete["mandatory"]["people_reached"] = None
+        incomplete["mandatory"]["heard_gospel"] = ""
+        resp_blank = self.client.post(
+            reverse("api_missionary_reports"),
+            data=json.dumps(incomplete),
+            content_type="application/json",
+        )
+        self.assertEqual(resp_blank.status_code, 400)
+        field_errors = resp_blank.json()["field_errors"]
+        self.assertIn("people_reached", field_errors)
+        self.assertIn("heard_gospel", field_errors)
+        self.assertIn("0", field_errors["people_reached"])
+
+        # Explicit zero for all 14 mandatory indicators succeeds; optional 0 vs None preserved
+        all_zeros = self._complete_payload(zero_all=True)
+        resp_ok = self.client.post(
+            reverse("api_missionary_reports"),
+            data=json.dumps(all_zeros),
+            content_type="application/json",
+        )
+        self.assertEqual(resp_ok.status_code, 201)
+        report_data = resp_ok.json()["report"]
+        self.assertEqual(report_data["status"], "submitted")
+        self.assertEqual(report_data["mandatory"]["people_reached"], 0)
+        self.assertEqual(report_data["optional"]["further_engagement"], 0)
+        self.assertIsNone(report_data["optional"]["new_believers_attending"])
+
+        saved = DiscipleshipReport.objects.get(pk=report_data["id"])
+        self.assertEqual(saved.people_reached, 0)
+        self.assertEqual(saved.further_engagement, 0)
+        self.assertIsNone(saved.new_believers_attending)
+
+    def test_reporting_period_validation_and_duplicate_safeguards(self):
+        self.client.force_login(self.missionary_a)
+
+        for bad_period in (self.future_period, "2019-12", "2026-13", "2026", "not-a-date"):
+            with self.subTest(bad_period=bad_period):
+                payload = self._complete_payload(period=bad_period, action="draft")
+                resp = self.client.post(
+                    reverse("api_missionary_reports"),
+                    data=json.dumps(payload),
+                    content_type="application/json",
+                )
+                self.assertEqual(resp.status_code, 400)
+                self.assertIn("reporting_period", resp.json()["field_errors"])
+
+        # Save draft for current period with partial data
+        draft_payload = {
+            "action": "draft",
+            "reporting_period": self.current_period,
+            "church_context": "Accra Central Fellowship",
+            "mandatory": {"people_reached": 12},
+            "optional": {},
+            "narrative": {},
+        }
+        create_resp = self.client.post(
+            reverse("api_missionary_reports"),
+            data=json.dumps(draft_payload),
+            content_type="application/json",
+        )
+        self.assertEqual(create_resp.status_code, 201)
+        report_id = create_resp.json()["report"]["id"]
+        self.assertEqual(create_resp.json()["report"]["status"], "draft")
+
+        # Duplicate period blocked with 409
+        dup_resp = self.client.post(
+            reverse("api_missionary_reports"),
+            data=json.dumps(self._complete_payload(period=self.current_period, action="submit")),
+            content_type="application/json",
+        )
+        self.assertEqual(dup_resp.status_code, 409)
+        self.assertEqual(dup_resp.json()["code"], "duplicate_period")
+        self.assertEqual(dup_resp.json()["existing_report_id"], report_id)
+
+        # Submit the existing draft via PUT
+        submit_resp = self.client.put(
+            reverse("api_missionary_report_detail", args=[report_id]),
+            data=json.dumps(self._complete_payload(period=self.current_period, action="submit")),
+            content_type="application/json",
+        )
+        self.assertEqual(submit_resp.status_code, 200)
+        self.assertEqual(submit_resp.json()["report"]["status"], "submitted")
+
+        # Editing or re-submitting a submitted report is blocked with 409
+        edit_after_submit = self.client.put(
+            reverse("api_missionary_report_detail", args=[report_id]),
+            data=json.dumps(self._complete_payload(period=self.current_period, action="draft")),
+            content_type="application/json",
+        )
+        self.assertEqual(edit_after_submit.status_code, 409)
+        self.assertEqual(edit_after_submit.json()["code"], "already_submitted")
+
+        # Different missionary CAN submit for the same period
+        self.client.force_login(self.missionary_b)
+        other_resp = self.client.post(
+            reverse("api_missionary_reports"),
+            data=json.dumps(self._complete_payload(period=self.current_period, action="submit")),
+            content_type="application/json",
+        )
+        self.assertEqual(other_resp.status_code, 201)
+
+    def test_missionary_isolation_and_authorized_reviewer_access(self):
+        # Missionary A creates one draft and one submitted report
+        self.client.force_login(self.missionary_a)
+        draft_resp = self.client.post(
+            reverse("api_missionary_reports"),
+            data=json.dumps({
+                "action": "draft",
+                "reporting_period": self.previous_period,
+                "church_context": "Draft Context",
+                "mandatory": {"people_reached": 5},
+            }),
+            content_type="application/json",
+        )
+        draft_id = draft_resp.json()["report"]["id"]
+
+        submitted_resp = self.client.post(
+            reverse("api_missionary_reports"),
+            data=json.dumps(self._complete_payload(period=self.current_period, action="submit")),
+            content_type="application/json",
+        )
+        submitted_id = submitted_resp.json()["report"]["id"]
+
+        # Missionary A cannot access reviewer endpoints
+        self.assertEqual(self.client.get(reverse("api_review_reports")).status_code, 403)
+        self.assertEqual(
+            self.client.get(reverse("api_review_report_detail", args=[submitted_id])).status_code,
+            403,
+        )
+
+        # Missionary B cannot see or edit Missionary A's reports
+        self.client.force_login(self.missionary_b)
+        list_b = self.client.get(reverse("api_missionary_reports"))
+        self.assertEqual(list_b.status_code, 200)
+        self.assertEqual(list_b.json()["reports"], [])
+        self.assertEqual(
+            self.client.get(reverse("api_missionary_report_detail", args=[submitted_id])).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.put(
+                reverse("api_missionary_report_detail", args=[draft_id]),
+                data=json.dumps(self._complete_payload(period=self.previous_period)),
+                content_type="application/json",
+            ).status_code,
+            403,
+        )
+
+        # Authorized reviewer sees ONLY submitted reports, NOT drafts, and cannot submit as missionary
+        self.client.force_login(self.reviewer)
+        self.assertEqual(self.client.get(reverse("api_missionary_reports")).status_code, 403)
+
+        review_list = self.client.get(reverse("api_review_reports"))
+        self.assertEqual(review_list.status_code, 200)
+        ids = [r["id"] for r in review_list.json()["reports"]]
+        self.assertEqual(ids, [submitted_id])
+        self.assertNotIn(draft_id, ids)
+
+        # Draft detail is hidden from reviewers (404)
+        self.assertEqual(
+            self.client.get(reverse("api_review_report_detail", args=[draft_id])).status_code,
+            404,
+        )
+
+        # Submitted detail is readable and reviewable
+        detail = self.client.get(reverse("api_review_report_detail", args=[submitted_id]))
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.json()["report"]["mandatory"]["people_reached"], 1)
+
+        ack = self.client.post(
+            reverse("api_review_report_acknowledge", args=[submitted_id]),
+            data=json.dumps({"reviewer_notes": "Reviewed and prayed over pastoral needs."}),
+            content_type="application/json",
+        )
+        self.assertEqual(ack.status_code, 200)
+        self.assertEqual(ack.json()["report"]["status"], "reviewed")
+        self.assertEqual(ack.json()["report"]["reviewed_by_name"], "Rev Director")
+        self.assertEqual(
+            ack.json()["report"]["reviewer_notes"],
+            "Reviewed and prayed over pastoral needs.",
+        )
+
+        # Django admin enforces reviewer permission too
+        changelist = reverse("admin:core_discipleshipreport_changelist")
+        admin_resp = self.client.get(changelist)
+        self.assertEqual(admin_resp.status_code, 200)
+
+        self.client.force_login(self.regular_staff)
+        self.assertEqual(self.client.get(changelist).status_code, 403)
+
