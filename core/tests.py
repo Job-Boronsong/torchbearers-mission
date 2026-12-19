@@ -7,8 +7,10 @@ from unittest.mock import Mock, patch
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Permission
 from django.contrib.admin.models import LogEntry, ADDITION, DELETION
 from django.contrib.contenttypes.models import ContentType
+from django.core import mail
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.utils import timezone
@@ -861,4 +863,153 @@ class DiscipleshipReportingSecurityAndWorkflowTests(TestCase):
 
         self.client.force_login(self.regular_staff)
         self.assertEqual(self.client.get(changelist).status_code, 403)
+
+    def test_submission_notifies_authorized_reviewers_without_narrative_text(self):
+        User = get_user_model()
+
+        # Additional authorized reviewer via explicit permission
+        perm_reviewer = User.objects.create_user(
+            username="perm_reviewer",
+            email="perm.reviewer@torchbearersmission.org",
+            password="StrongPassword!123",
+        )
+        UserProfile.objects.filter(user=perm_reviewer).update(must_change_password=False)
+        review_perm = Permission.objects.get(
+            codename="review_discipleshipreport",
+            content_type__app_label="core",
+        )
+        perm_reviewer.user_permissions.add(review_perm)
+
+        # Authorized superuser
+        superuser = User.objects.create_superuser(
+            username="mission_super",
+            email="super@torchbearersmission.org",
+            password="StrongPassword!123",
+        )
+        UserProfile.objects.filter(user=superuser).update(must_change_password=False)
+
+        # Excluded reviewers: inactive or locked behind forced password change
+        inactive_reviewer = User.objects.create_user(
+            username="inactive_reviewer",
+            email="inactive@torchbearersmission.org",
+            password="StrongPassword!123",
+            is_active=False,
+        )
+        UserProfile.objects.filter(user=inactive_reviewer).update(
+            must_change_password=False,
+            is_report_reviewer=True,
+        )
+        locked_reviewer = User.objects.create_user(
+            username="locked_reviewer",
+            email="locked@torchbearersmission.org",
+            password="StrongPassword!123",
+        )
+        UserProfile.objects.filter(user=locked_reviewer).update(
+            must_change_password=True,
+            is_report_reviewer=True,
+        )
+
+        self.client.force_login(self.missionary_a)
+
+        # 1. Saving a draft does NOT notify reviewers
+        draft_resp = self.client.post(
+            reverse("api_missionary_reports"),
+            data=json.dumps({
+                "action": "draft",
+                "reporting_period": self.previous_period,
+                "church_context": "Accra Central Fellowship",
+                "mandatory": {"people_reached": 10},
+                "narrative": {
+                    "pastoral_support": "Confidential pastoral note that must never be emailed.",
+                },
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(draft_resp.status_code, 201)
+        self.assertEqual(len(mail.outbox), 0)
+        draft_id = draft_resp.json()["report"]["id"]
+
+        # 2. Submitting a new report via POST notifies ONLY authorized active reviewers
+        payload = self._complete_payload(period=self.current_period, action="submit")
+        payload["narrative"] = {
+            "testimonies": "SENSITIVE-TESTIMONY-TOKEN",
+            "challenges": "SENSITIVE-CHALLENGE-TOKEN",
+            "pastoral_support": "SENSITIVE-PASTORAL-SUPPORT-TOKEN",
+            "next_month_plans": "SENSITIVE-PLANS-TOKEN",
+        }
+        submit_resp = self.client.post(
+            reverse("api_missionary_reports"),
+            data=json.dumps(payload),
+            content_type="application/json",
+        )
+        self.assertEqual(submit_resp.status_code, 201)
+        self.assertEqual(len(mail.outbox), 1)
+
+        alert = mail.outbox[0]
+        self.assertIn(self.current_period, alert.subject)
+        self.assertEqual(
+            set(alert.to),
+            {
+                "reviewer@torchbearersmission.org",
+                "perm.reviewer@torchbearersmission.org",
+                "super@torchbearersmission.org",
+            },
+        )
+        self.assertNotIn("editor@torchbearersmission.org", alert.to)
+        self.assertNotIn("a@torchbearersmission.org", alert.to)
+        self.assertNotIn("inactive@torchbearersmission.org", alert.to)
+        self.assertNotIn("locked@torchbearersmission.org", alert.to)
+
+        self.assertIn("Kwame Mensah", alert.body)
+        self.assertIn("Accra Central Fellowship", alert.body)
+        self.assertIn(self.current_period, alert.body)
+        self.assertIn("/missionary/reports", alert.body)
+
+        # Sensitive narrative text must NEVER appear in the email subject or body
+        for sensitive in (
+            "SENSITIVE-TESTIMONY-TOKEN",
+            "SENSITIVE-CHALLENGE-TOKEN",
+            "SENSITIVE-PASTORAL-SUPPORT-TOKEN",
+            "SENSITIVE-PLANS-TOKEN",
+        ):
+            self.assertNotIn(sensitive, alert.subject)
+            self.assertNotIn(sensitive, alert.body)
+
+        # 3. Submitting an existing draft via PUT also sends a privacy-safe alert
+        mail.outbox.clear()
+        put_payload = self._complete_payload(period=self.previous_period, action="submit")
+        put_payload["narrative"]["pastoral_support"] = "PRIVATE-DRAFT-PASTORAL-NOTE"
+        put_submit = self.client.put(
+            reverse("api_missionary_report_detail", args=[draft_id]),
+            data=json.dumps(put_payload),
+            content_type="application/json",
+        )
+        self.assertEqual(put_submit.status_code, 200)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn(self.previous_period, mail.outbox[0].subject)
+        self.assertNotIn("PRIVATE-DRAFT-PASTORAL-NOTE", mail.outbox[0].body)
+
+        # 4. Failed or blocked submission sends no email
+        mail.outbox.clear()
+        blocked_resubmit = self.client.put(
+            reverse("api_missionary_report_detail", args=[draft_id]),
+            data=json.dumps(put_payload),
+            content_type="application/json",
+        )
+        self.assertEqual(blocked_resubmit.status_code, 409)
+        self.assertEqual(len(mail.outbox), 0)
+
+    @patch("core.report_api_views.send_mail", side_effect=RuntimeError("SMTP unavailable"))
+    def test_submission_succeeds_even_if_email_delivery_fails(self, mock_send_mail):
+        self.client.force_login(self.missionary_a)
+        with self.assertLogs("core.report_api_views", level="ERROR"):
+            resp = self.client.post(
+                reverse("api_missionary_reports"),
+                data=json.dumps(self._complete_payload(period=self.current_period, action="submit")),
+                content_type="application/json",
+            )
+        self.assertEqual(resp.status_code, 201)
+        self.assertEqual(resp.json()["report"]["status"], "submitted")
+        mock_send_mail.assert_called_once()
+
 

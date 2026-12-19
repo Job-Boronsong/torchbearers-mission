@@ -492,6 +492,17 @@
   line-height: 1.45;
 }
 
+.dr-field-definition {
+  font-size: 0.76rem;
+  color: #465d75;
+  background: #f3f7fb;
+  border-left: 2.5px solid var(--dr-blue);
+  padding: 6px 9px;
+  border-radius: 0 4px 4px 0;
+  margin: 6px 0 0;
+  line-height: 1.45;
+}
+
 .dr-rules {
   margin: 0 22px 20px;
   padding: 14px 16px;
@@ -677,13 +688,26 @@
   background: #fafcfe;
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: flex-start;
   gap: 12px;
+}
+
+.dr-review-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
 }
 
 .dr-review-label {
   font-size: 0.82rem;
   color: #3a5067;
+}
+
+.dr-review-def {
+  font-size: 0.74rem;
+  color: var(--dr-muted);
+  line-height: 1.4;
 }
 
 .dr-review-val {

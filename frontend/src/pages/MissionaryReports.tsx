@@ -876,38 +876,47 @@ const MissionaryReports = () => {
                   <div className="dr-subgroup" key={group.title}>
                     <h3 className="dr-subtitle">{group.title}</h3>
                     <div className="dr-grid">
-                      {group.indicators.map(item => (
-                        <div
-                          className={`dr-field ${fieldErrors[item.key] ? 'has-error' : ''}`}
-                          key={item.key}
-                        >
-                          <label htmlFor={`m-${item.key}`}>{item.label}</label>
-                          <input
-                            id={`m-${item.key}`}
-                            type="number"
-                            min="0"
-                            step="1"
-                            inputMode="numeric"
-                            placeholder="Enter whole number (0 if none)"
-                            value={formState.mandatory[item.key] ?? ''}
-                            disabled={isLocked}
-                            onChange={e => {
-                              const value = e.target.value;
-                              setFormState(prev =>
-                                prev
-                                  ? {
-                                      ...prev,
-                                      mandatory: { ...prev.mandatory, [item.key]: value },
-                                    }
-                                  : prev,
-                              );
-                            }}
-                          />
-                          {fieldErrors[item.key] && (
-                            <p className="dr-field-error">{fieldErrors[item.key]}</p>
-                          )}
-                        </div>
-                      ))}
+                      {group.indicators.map(item => {
+                        const definitionId = item.definition ? `m-${item.key}-def` : undefined;
+                        return (
+                          <div
+                            className={`dr-field ${fieldErrors[item.key] ? 'has-error' : ''}`}
+                            key={item.key}
+                          >
+                            <label htmlFor={`m-${item.key}`}>{item.label}</label>
+                            <input
+                              id={`m-${item.key}`}
+                              type="number"
+                              min="0"
+                              step="1"
+                              inputMode="numeric"
+                              placeholder="Enter whole number (0 if none)"
+                              aria-describedby={definitionId}
+                              value={formState.mandatory[item.key] ?? ''}
+                              disabled={isLocked}
+                              onChange={e => {
+                                const value = e.target.value;
+                                setFormState(prev =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        mandatory: { ...prev.mandatory, [item.key]: value },
+                                      }
+                                    : prev,
+                                );
+                              }}
+                            />
+                            {fieldErrors[item.key] && (
+                              <p className="dr-field-error">{fieldErrors[item.key]}</p>
+                            )}
+                            {item.definition && (
+                              <p id={definitionId} className="dr-field-definition">
+                                {item.definition}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 ))}
@@ -924,6 +933,13 @@ const MissionaryReports = () => {
                     <strong>Avoid double counting:</strong> Count each person once per reporting
                     period for people-based indicators, even if they participate in several
                     activities.
+                  </li>
+                  <li>
+                    <strong>Reached vs. heard the Gospel:</strong> &ldquo;Number of people
+                    reached&rdquo; includes all unique outreach contacts, whereas &ldquo;Number of
+                    people who heard the Gospel&rdquo; counts those who received a clear Gospel
+                    presentation. Overlap between the two is expected; count each person once per
+                    month.
                   </li>
                 </ul>
               </div>
@@ -1219,7 +1235,12 @@ const MissionaryReports = () => {
                           const val = selectedReviewReport.mandatory[ind.key];
                           return (
                             <div className="dr-review-item" key={ind.key}>
-                              <span className="dr-review-label">{ind.label}</span>
+                              <div className="dr-review-meta">
+                                <span className="dr-review-label">{ind.label}</span>
+                                {ind.definition && (
+                                  <span className="dr-review-def">{ind.definition}</span>
+                                )}
+                              </div>
                               <span className={`dr-review-val ${val === null ? 'blank' : ''}`}>
                                 {val === null ? 'Not reported (blank)' : val}
                               </span>

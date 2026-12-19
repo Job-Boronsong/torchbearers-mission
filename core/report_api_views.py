@@ -1,8 +1,11 @@
 from datetime import date
 import json
+import logging
 import re
 
-from django.contrib.auth import authenticate, login, logout
+from django.conf import settings
+from django.contrib.auth import authenticate, get_user_model, login, logout
+from django.core.mail import send_mail
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.http import JsonResponse
@@ -20,6 +23,8 @@ from .models import (
     OPTIONAL_INDICATOR_FIELDS,
     UserProfile,
 )
+
+logger = logging.getLogger(__name__)
 
 PERIOD_PATTERN = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 MAX_INDICATOR_VALUE = 1_000_000
@@ -301,6 +306,98 @@ def _extract_and_validate_report_payload(data, *, user, is_submit):
     return values, field_errors
 
 
+def _sanitize_email_line(value):
+    return re.sub(r"[\r\n]+", " ", str(value or "")).strip()
+
+
+def _get_authorized_reviewer_emails():
+    User = get_user_model()
+    reviewers = (
+        User.objects.filter(is_active=True)
+        .filter(
+            Q(is_superuser=True)
+            | Q(userprofile__is_report_reviewer=True)
+            | Q(
+                user_permissions__codename="review_discipleshipreport",
+                user_permissions__content_type__app_label="core",
+            )
+            | Q(
+                groups__permissions__codename="review_discipleshipreport",
+                groups__permissions__content_type__app_label="core",
+            )
+        )
+        .exclude(userprofile__must_change_password=True)
+        .exclude(email="")
+        .distinct()
+        .order_by("id")
+    )
+    recipients = []
+    seen = set()
+    for user in reviewers:
+        email = (user.email or "").strip()
+        lowered = email.lower()
+        if email and lowered not in seen:
+            seen.add(lowered)
+            recipients.append(email)
+    return recipients
+
+
+def _notify_reviewers_of_submission(report, *, request=None):
+    """
+    Send a minimal, privacy-safe notification email to authorized mission reviewers
+    when a missionary submits a report. Never include sensitive narrative text or
+    raw report indicator values in the email body.
+    """
+    recipients = _get_authorized_reviewer_emails()
+    if not recipients:
+        return
+
+    period = _sanitize_email_line(report.reporting_period_str)
+    missionary_display = _sanitize_email_line(
+        report.missionary_name.strip()
+        or report.missionary.get_full_name().strip()
+        or report.missionary.username
+    )
+    church_context = _sanitize_email_line(report.church_context or "Not specified")
+    submitted_at_str = (
+        report.submitted_at.strftime("%Y-%m-%d %H:%M UTC")
+        if report.submitted_at
+        else timezone.now().strftime("%Y-%m-%d %H:%M UTC")
+    )
+    if request is not None:
+        portal_url = request.build_absolute_uri("/missionary/reports")
+    else:
+        portal_url = "https://torchbearersmission.org/missionary/reports"
+
+    subject = f"New Discipleship Report Submitted — {period}"
+    message = (
+        "Hello Mission Reviewer,\n\n"
+        "A new monthly discipleship report has been submitted for review.\n\n"
+        f"- Reporting period: {period}\n"
+        f"- Missionary / Leader: {missionary_display}\n"
+        f"- Church / Ministry context: {church_context}\n"
+        f"- Submitted at: {submitted_at_str}\n\n"
+        "To protect privacy, report figures and narrative notes are not included in this email.\n"
+        "Please sign in to the Torchbearers Mission reporting portal to review the full report:\n"
+        f"{portal_url}\n\n"
+        "— Torchbearers Mission Incorporated"
+    )
+
+    try:
+        send_mail(
+            subject=subject,
+            message=message,
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            recipient_list=recipients,
+            fail_silently=False,
+        )
+    except Exception:
+        logger.exception(
+            "Failed to send discipleship report submission alert for report %s",
+            report.pk,
+        )
+
+
 # ========================= AUTH API =========================
 @require_GET
 @ensure_csrf_cookie
@@ -456,6 +553,9 @@ def api_missionary_reports(request):
             status=409,
         )
 
+    if is_submit:
+        _notify_reviewers_of_submission(report, request=request)
+
     return _json_response(
         {"report": _serialize_report(report, include_details=True)},
         status=201,
@@ -559,6 +659,9 @@ def api_missionary_report_detail(request, report_id):
             },
             status=409,
         )
+
+    if is_submit:
+        _notify_reviewers_of_submission(report, request=request)
 
     return _json_response({"report": _serialize_report(report, include_details=True)})
 

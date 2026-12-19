@@ -1,6 +1,7 @@
 export interface IndicatorDef {
   key: string;
   label: string;
+  definition?: string;
 }
 
 export interface IndicatorGroup {
@@ -19,8 +20,18 @@ export const MANDATORY_GROUPS: IndicatorGroup[] = [
   {
     title: 'Evangelism and outreach',
     indicators: [
-      { key: 'people_reached', label: 'Number of people reached' },
-      { key: 'heard_gospel', label: 'Number of people who heard the Gospel' },
+      {
+        key: 'people_reached',
+        label: 'Number of people reached',
+        definition:
+          'Unique individuals directly engaged through outreach contact this month (e.g., personal conversations, home visits, community outreach, or literature distribution), even if a full Gospel presentation did not take place.',
+      },
+      {
+        key: 'heard_gospel',
+        label: 'Number of people who heard the Gospel',
+        definition:
+          'Unique individuals to whom the core Gospel message was clearly explained or preached this month (personal sharing, outreach preaching, or evangelistic Bible study). They may also be counted in "Number of people reached"; count each person once per month.',
+      },
       { key: 'decisions_follow_christ', label: 'Number of people who made decisions to follow Christ' },
       { key: 'referred_follow_up', label: 'Number of people referred for follow-up' },
     ],
