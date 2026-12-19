@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
@@ -34,8 +35,59 @@ const TEST_USERS = {
 
 const SUBMITTED_PERIOD = '2025-02';
 const SUBMITTED_PERIOD_LABEL = 'February 2025';
+const OTHER_SUBMITTED_PERIOD_LABEL = 'March 2025';
 const PRIVATE_DRAFT_PERIOD = '2025-01';
 const PRIVATE_DRAFT_LABEL = 'January 2025';
+
+const parseCsv = (raw: string): string[][] => {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (raw[i + 1] === '"') {
+          cell += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(cell);
+      cell = '';
+    } else if (ch === '\r') {
+      if (raw[i + 1] === '\n') {
+        i += 1;
+      }
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = '';
+    } else if (ch === '\n') {
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = '';
+    } else {
+      cell += ch;
+    }
+  }
+
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell);
+    rows.push(row);
+  }
+
+  return rows;
+};
 
 const MANDATORY_KEYS = [
   'people_reached',
@@ -127,6 +179,44 @@ upsert(
     "${TEST_USERS.nonReviewer.email}",
     is_missionary=False,
     is_reviewer=False,
+)
+`);
+};
+
+const seedOtherPeriodSubmittedReport = () => {
+  runDjangoScript(`
+from datetime import date
+from django.contrib.auth import get_user_model
+from django.utils import timezone
+from core.models import DiscipleshipReport
+
+User = get_user_model()
+missionary = User.objects.get(username="${TEST_USERS.missionary.username}")
+DiscipleshipReport.objects.update_or_create(
+    missionary=missionary,
+    reporting_period=date(2025, 3, 1),
+    defaults={
+        "missionary_name": "Daniel Mensah",
+        "church_context": "Southern Region Outreach",
+        "status": DiscipleshipReport.STATUS_SUBMITTED,
+        "submitted_at": timezone.now(),
+        "people_reached": 99,
+        "heard_gospel": 40,
+        "decisions_follow_christ": 8,
+        "referred_follow_up": 6,
+        "people_followed_up": 5,
+        "successfully_contacted": 4,
+        "connected_local_church": 3,
+        "enrolled_discipleship": 3,
+        "active_disciples": 3,
+        "discipleship_sessions": 4,
+        "individual_mentoring": 2,
+        "group_bible_study": 2,
+        "ministry_activities": 1,
+        "leadership_training": 1,
+        "further_engagement": 12,
+        "inactive_people": 7,
+    },
 )
 `);
 };
@@ -389,22 +479,28 @@ test.describe('Missionary discipleship reporting end-to-end', () => {
 
     // Verify 0 vs blank rendering on the review detail view.
     const peopleReachedItem = reviewerPage.locator('.dr-review-item', {
-      hasText: 'Number of people reached',
+      has: reviewerPage.locator('.dr-review-label', { hasText: /^Number of people reached$/ }),
     });
     await expect(peopleReachedItem.locator('.dr-review-val')).toHaveText('0');
 
     const heardGospelItem = reviewerPage.locator('.dr-review-item', {
-      hasText: 'Number of people who heard the Gospel',
+      has: reviewerPage.locator('.dr-review-label', {
+        hasText: /^Number of people who heard the Gospel$/,
+      }),
     });
     await expect(heardGospelItem.locator('.dr-review-val')).toHaveText('5');
 
     const furtherEngagementItem = reviewerPage.locator('.dr-review-item', {
-      hasText: 'Number of people who expressed interest in further engagement',
+      has: reviewerPage.locator('.dr-review-label', {
+        hasText: /^Number of people who expressed interest in further engagement$/,
+      }),
     });
     await expect(furtherEngagementItem.locator('.dr-review-val')).toHaveText('0');
 
     const inactivePeopleItem = reviewerPage.locator('.dr-review-item', {
-      hasText: 'Number of people who stopped responding or became inactive',
+      has: reviewerPage.locator('.dr-review-label', {
+        hasText: /^Number of people who stopped responding or became inactive$/,
+      }),
     });
     await expect(inactivePeopleItem.locator('.dr-review-val')).toHaveText('Not reported (blank)');
 
@@ -431,6 +527,191 @@ test.describe('Missionary discipleship reporting end-to-end', () => {
     await expect(reviewedRow).toContainText('reviewed');
     await reviewedRow.getByRole('button', { name: 'Review' }).click();
     await expect(reviewerPage.locator('#reviewer-notes')).toHaveValue(notesText);
+
+    expect(reviewerErrors).toEqual([]);
+    await reviewerContext.close();
+  });
+
+  test('authorized reviewer sees the Discipleship summary card and downloads period-filtered reports and summary CSVs preserving zeros vs blanks', async ({
+    browser,
+  }) => {
+    // Seed a second submitted report for a different month so we can verify period filtering.
+    seedOtherPeriodSubmittedReport();
+
+    const reviewerContext = await browser.newContext({ acceptDownloads: true });
+    const reviewerPage = await reviewerContext.newPage();
+    const reviewerErrors: string[] = [];
+    reviewerPage.on('pageerror', err => reviewerErrors.push(err.message));
+
+    await reviewerPage.goto('/missionary/reports');
+    await reviewerPage.getByLabel('Username').fill(TEST_USERS.reviewer.username);
+    await reviewerPage.getByLabel('Password').fill(TEST_USERS.reviewer.password);
+    await reviewerPage.getByRole('button', { name: 'Sign in' }).click();
+
+    const summaryCard = reviewerPage.locator('section.dr-summary-card');
+    await expect(summaryCard).toBeVisible();
+    await expect(
+      summaryCard.getByRole('heading', { name: 'Discipleship summary (2 reports)' }),
+    ).toBeVisible();
+    await expect(
+      reviewerPage.locator('tbody tr').filter({ hasText: OTHER_SUBMITTED_PERIOD_LABEL }),
+    ).toBeVisible();
+
+    // Filter the review queue to the active February 2025 period.
+    await reviewerPage.locator('#filter-period').fill(SUBMITTED_PERIOD);
+    await reviewerPage.getByRole('button', { name: 'Filter' }).click();
+
+    await expect(
+      summaryCard.getByText(`Period totals · ${SUBMITTED_PERIOD_LABEL}`),
+    ).toBeVisible();
+    await expect(
+      summaryCard.getByRole('heading', { name: 'Discipleship summary (1 report)' }),
+    ).toBeVisible();
+    await expect(reviewerPage.locator('tbody tr')).toHaveCount(1);
+    await expect(
+      reviewerPage.locator('tbody tr').filter({ hasText: SUBMITTED_PERIOD_LABEL }),
+    ).toBeVisible();
+    await expect(
+      reviewerPage.locator('tbody tr').filter({ hasText: OTHER_SUBMITTED_PERIOD_LABEL }),
+    ).toHaveCount(0);
+
+    // Verify summary card displays explicit 0s as "0" and blank optional indicators as "Not reported (blank)".
+    const summaryItem = (label: string) =>
+      summaryCard.locator('.dr-review-item', {
+        has: reviewerPage.locator('.dr-review-label', { hasText: new RegExp(`^${label}$`) }),
+      });
+
+    await expect(summaryItem('Number of people reached').locator('.dr-review-val')).toHaveText('0');
+    await expect(
+      summaryItem('Number of people who heard the Gospel').locator('.dr-review-val'),
+    ).toHaveText('5');
+    await expect(
+      summaryItem('Number of people who expressed interest in further engagement').locator(
+        '.dr-review-val',
+      ),
+    ).toHaveText('0');
+    await expect(
+      summaryItem('Number of people who stopped responding or became inactive').locator(
+        '.dr-review-val',
+      ),
+    ).toHaveText('Not reported (blank)');
+
+    // 1. Click "Export reports CSV" and verify the downloaded CSV filename, headers, period filter, and zero-vs-blank cells.
+    const reportsDownloadPromise = reviewerPage.waitForEvent('download');
+    await reviewerPage.getByRole('button', { name: 'Export reports CSV' }).click();
+    const reportsDownload = await reportsDownloadPromise;
+
+    expect(reportsDownload.suggestedFilename()).toBe(`discipleship-reports-${SUBMITTED_PERIOD}.csv`);
+    const reportsCsvPath = await reportsDownload.path();
+    expect(reportsCsvPath).toBeTruthy();
+
+    const reportsRows = parseCsv(readFileSync(reportsCsvPath!, 'utf-8'));
+    expect(reportsRows).toHaveLength(2); // header + 1 matching February 2025 report
+    const [reportsHeader, reportRow] = reportsRows;
+
+    expect(reportsHeader.slice(0, 9)).toEqual([
+      'Reporting Period',
+      'Status',
+      'Missionary Name',
+      'Missionary Username',
+      'Church / Ministry Context',
+      'Submitted At',
+      'Reviewed At',
+      'Reviewed By',
+      'Reviewer Notes',
+    ]);
+
+    const reportCell = (column: string) => {
+      const idx = reportsHeader.indexOf(column);
+      expect(idx, `Expected column "${column}" in reports CSV header`).toBeGreaterThanOrEqual(0);
+      return reportRow[idx];
+    };
+
+    expect(reportCell('Reporting Period')).toBe(SUBMITTED_PERIOD);
+    expect(reportCell('Status')).toBe('reviewed');
+    expect(reportCell('Missionary Name')).toBe('Daniel Mensah');
+    expect(reportCell('Missionary Username')).toBe(TEST_USERS.missionary.username);
+    expect(reportCell('Church / Ministry Context')).toBe('Northern Region Outreach');
+    expect(reportCell('Number of people reached')).toBe('0');
+    expect(reportCell('Number of people who heard the Gospel')).toBe('5');
+    expect(reportCell('Number of people who expressed interest in further engagement')).toBe('0');
+    expect(reportCell('Number of people who stopped responding or became inactive')).toBe('');
+
+    await expect(
+      reviewerPage
+        .getByRole('alert')
+        .filter({ hasText: `Downloaded discipleship-reports-${SUBMITTED_PERIOD}.csv.` }),
+    ).toBeVisible();
+
+    // 2. Click "Export summary CSV" and verify the downloaded CSV filename, headers, totals, and zero-vs-blank cells.
+    const summaryDownloadPromise = reviewerPage.waitForEvent('download');
+    await reviewerPage.getByRole('button', { name: 'Export summary CSV' }).click();
+    const summaryDownload = await summaryDownloadPromise;
+
+    expect(summaryDownload.suggestedFilename()).toBe(`discipleship-summary-${SUBMITTED_PERIOD}.csv`);
+    const summaryCsvPath = await summaryDownload.path();
+    expect(summaryCsvPath).toBeTruthy();
+
+    const summaryRows = parseCsv(readFileSync(summaryCsvPath!, 'utf-8'));
+    expect(summaryRows).toHaveLength(29); // header + 14 mandatory + 14 optional indicators
+    expect(summaryRows[0]).toEqual([
+      'Section',
+      'Indicator',
+      'Total',
+      'Reports With Value',
+      'Explicit Zero Reports',
+      'Blank / Not Applicable Reports',
+      'Total Matching Reports',
+    ]);
+
+    const summaryByIndicator = new Map(summaryRows.slice(1).map(r => [r[1], r]));
+
+    expect(summaryByIndicator.get('Number of people reached')).toEqual([
+      'Mandatory',
+      'Number of people reached',
+      '0',
+      '1',
+      '1',
+      '0',
+      '1',
+    ]);
+    expect(summaryByIndicator.get('Number of people who heard the Gospel')).toEqual([
+      'Mandatory',
+      'Number of people who heard the Gospel',
+      '5',
+      '1',
+      '0',
+      '0',
+      '1',
+    ]);
+    expect(
+      summaryByIndicator.get('Number of people who expressed interest in further engagement'),
+    ).toEqual([
+      'Optional',
+      'Number of people who expressed interest in further engagement',
+      '0',
+      '1',
+      '1',
+      '0',
+      '1',
+    ]);
+    expect(
+      summaryByIndicator.get('Number of people who stopped responding or became inactive'),
+    ).toEqual([
+      'Optional',
+      'Number of people who stopped responding or became inactive',
+      '',
+      '0',
+      '0',
+      '1',
+      '1',
+    ]);
+
+    await expect(
+      reviewerPage
+        .getByRole('alert')
+        .filter({ hasText: `Downloaded discipleship-summary-${SUBMITTED_PERIOD}.csv.` }),
+    ).toBeVisible();
 
     expect(reviewerErrors).toEqual([]);
     await reviewerContext.close();
