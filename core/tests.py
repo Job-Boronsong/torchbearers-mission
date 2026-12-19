@@ -1234,5 +1234,129 @@ class DiscipleshipReportingSecurityAndWorkflowTests(TestCase):
         self.assertEqual(rows[0]["Number of people who expressed interest in further engagement"], "0")
         self.assertEqual(rows[0]["Number of new believers attending church"], "")
 
+    def test_review_multi_month_date_range_filter_and_export(self):
+        import csv as csv_mod
+        import io
+
+        # Create submitted reports across Jan, Feb, Mar 2025 + one unsubmitted draft in Feb 2025
+        self.client.force_login(self.missionary_a)
+        for period, reached, further, new_believers in (
+            ("2025-01", 10, 0, None),
+            ("2025-02", 20, None, 3),
+            ("2025-03", 50, 5, 8),
+        ):
+            payload = self._complete_payload(period=period, action="submit", zero_all=True)
+            payload["mandatory"]["people_reached"] = reached
+            payload["mandatory"]["heard_gospel"] = 0
+            payload["optional"] = {
+                "further_engagement": further,
+                "new_believers_attending": new_believers,
+                "inactive_people": None,
+            }
+            resp = self.client.post(
+                reverse("api_missionary_reports"),
+                data=json.dumps(payload),
+                content_type="application/json",
+            )
+            self.assertEqual(resp.status_code, 201)
+
+        # Unsubmitted draft by missionary_b in 2025-02 must never appear in range results
+        self.client.force_login(self.missionary_b)
+        draft_resp = self.client.post(
+            reverse("api_missionary_reports"),
+            data=json.dumps({
+                "action": "draft",
+                "reporting_period": "2025-02",
+                "church_context": "Unsubmitted Feb Draft",
+                "mandatory": {"people_reached": 999},
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(draft_resp.status_code, 201)
+
+        self.client.force_login(self.reviewer)
+        review_url = reverse("api_review_reports")
+        export_url = reverse("api_review_reports_export")
+
+        # 1. Valid two-month range: Jan–Feb 2025 (excludes Mar and excludes Feb draft)
+        range_resp = self.client.get(
+            review_url,
+            {"from_period": "2025-01", "to_period": "2025-02"},
+        )
+        self.assertEqual(range_resp.status_code, 200)
+        body = range_resp.json()
+        self.assertEqual([r["reporting_period"] for r in body["reports"]], ["2025-02", "2025-01"])
+        summary = body["summary"]
+        self.assertEqual(summary["total_reports"], 2)
+        self.assertEqual(summary["mandatory"]["people_reached"]["total"], 30)
+        self.assertEqual(summary["mandatory"]["heard_gospel"]["total"], 0)
+        self.assertEqual(summary["mandatory"]["heard_gospel"]["zero_count"], 2)
+        # further_engagement: 0 in Jan, blank in Feb -> total 0, reported 1, blank 1
+        self.assertEqual(summary["optional"]["further_engagement"]["total"], 0)
+        self.assertEqual(summary["optional"]["further_engagement"]["reported_count"], 1)
+        self.assertEqual(summary["optional"]["further_engagement"]["blank_count"], 1)
+        # inactive_people: blank in both Jan and Feb -> total None (never coerced to 0)
+        self.assertIsNone(summary["optional"]["inactive_people"]["total"])
+        self.assertEqual(summary["optional"]["inactive_people"]["blank_count"], 2)
+
+        # 2. Open-ended bounds: from_period only and to_period only
+        from_only = self.client.get(review_url, {"from_period": "2025-02"})
+        self.assertEqual(from_only.status_code, 200)
+        self.assertEqual([r["reporting_period"] for r in from_only.json()["reports"]], ["2025-03", "2025-02"])
+
+        to_only = self.client.get(review_url, {"to_period": "2025-02"})
+        self.assertEqual(to_only.status_code, 200)
+        self.assertEqual([r["reporting_period"] for r in to_only.json()["reports"]], ["2025-02", "2025-01"])
+
+        # 3. Inverted range returns 400 on both review list and export endpoints
+        inv_list = self.client.get(review_url, {"from_period": "2025-03", "to_period": "2025-01"})
+        self.assertEqual(inv_list.status_code, 400)
+        inv_export = self.client.get(export_url, {"from_period": "2025-03", "to_period": "2025-01"})
+        self.assertEqual(inv_export.status_code, 400)
+
+        # 4. Combining period with from_period or invalid formats returns 400
+        mixed = self.client.get(review_url, {"period": "2025-01", "from_period": "2025-01"})
+        self.assertEqual(mixed.status_code, 400)
+        bad_from = self.client.get(review_url, {"from_period": "2025-13"})
+        self.assertEqual(bad_from.status_code, 400)
+        future_to = self.client.get(review_url, {"to_period": self.future_period})
+        self.assertEqual(future_to.status_code, 400)
+
+        # 5. CSV reports & summary exports honor multi-month range, filename, no-store, and 0 vs blank
+        csv_reports = self.client.get(
+            export_url,
+            {"from_period": "2025-01", "to_period": "2025-02"},
+        )
+        self.assertEqual(csv_reports.status_code, 200)
+        self.assertEqual(csv_reports["Cache-Control"], "no-store, private")
+        self.assertIn("discipleship-reports-2025-01-to-2025-02.csv", csv_reports["Content-Disposition"])
+        rows = list(csv_mod.DictReader(io.StringIO(csv_reports.content.decode("utf-8"))))
+        self.assertEqual([r["Reporting Period"] for r in rows], ["2025-02", "2025-01"])
+        # Jan row: further_engagement=0, inactive_people=""
+        jan_row = rows[1]
+        self.assertEqual(jan_row["Number of people who expressed interest in further engagement"], "0")
+        self.assertEqual(jan_row["Number of people who stopped responding or became inactive"], "")
+
+        csv_summary = self.client.get(
+            export_url,
+            {"from_period": "2025-01", "to_period": "2025-02", "mode": "summary"},
+        )
+        self.assertEqual(csv_summary.status_code, 200)
+        self.assertEqual(csv_summary["Cache-Control"], "no-store, private")
+        self.assertIn("discipleship-summary-2025-01-to-2025-02.csv", csv_summary["Content-Disposition"])
+        summary_rows = {
+            r["Indicator"]: r
+            for r in csv_mod.DictReader(io.StringIO(csv_summary.content.decode("utf-8")))
+        }
+        self.assertEqual(summary_rows["Number of people reached"]["Total"], "30")
+        self.assertEqual(
+            summary_rows["Number of people who expressed interest in further engagement"]["Total"],
+            "0",
+        )
+        self.assertEqual(
+            summary_rows["Number of people who stopped responding or became inactive"]["Total"],
+            "",
+        )
+
 
 
