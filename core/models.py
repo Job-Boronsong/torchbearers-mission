@@ -300,6 +300,19 @@ class WhoWeAre(models.Model):
 class UserProfile(models.Model):
     user = models.OneToOneField(User, on_delete=models.CASCADE)
     must_change_password = models.BooleanField(default=True)
+    is_missionary = models.BooleanField(
+        default=False,
+        help_text="Grants access to submit and manage monthly discipleship reports.",
+    )
+    is_report_reviewer = models.BooleanField(
+        default=False,
+        help_text="Grants access to review submitted monthly discipleship reports.",
+    )
+    default_ministry_context = models.CharField(
+        max_length=200,
+        blank=True,
+        help_text="Optional default church or ministry context prefilled on new reports.",
+    )
 
     def __str__(self):
         return self.user.username
@@ -433,3 +446,206 @@ class NewsletterOpen(models.Model):
 
     def __str__(self):
         return f"{self.subscriber.email} opened {self.newsletter.title}"
+
+
+# =========================
+# Missionary Discipleship Reporting
+# =========================
+MANDATORY_INDICATOR_FIELDS = (
+    # A. Evangelism and outreach
+    "people_reached",
+    "heard_gospel",
+    "decisions_follow_christ",
+    "referred_follow_up",
+    # B. Follow-up and integration
+    "people_followed_up",
+    "successfully_contacted",
+    "connected_local_church",
+    # C. Discipleship activities
+    "enrolled_discipleship",
+    "active_disciples",
+    "discipleship_sessions",
+    "individual_mentoring",
+    "group_bible_study",
+    # D. Service and leadership
+    "ministry_activities",
+    "leadership_training",
+)
+
+OPTIONAL_INDICATOR_FIELDS = (
+    # A. Evangelism and outreach
+    "further_engagement",
+    # B. Follow-up and integration
+    "new_believers_attending",
+    "inactive_people",
+    # C. Discipleship activities
+    "foundational_lessons",
+    # D. Spiritual growth and development
+    "biblical_understanding",
+    "prayer_bible_habits",
+    "christian_character",
+    "church_fellowship",
+    "readiness_service",
+    # E. Service and leadership development
+    "ministry_responsibilities",
+    "mentored_leadership",
+    # F. Multiplication
+    "discipling_others",
+    "multiplication_new_disciples",
+    "groups_established",
+)
+
+NARRATIVE_INDICATOR_FIELDS = (
+    "testimonies",
+    "challenges",
+    "pastoral_support",
+    "next_month_plans",
+)
+
+MIN_REPORTING_YEAR = 2020
+
+
+class DiscipleshipReport(models.Model):
+    STATUS_DRAFT = "draft"
+    STATUS_SUBMITTED = "submitted"
+    STATUS_REVIEWED = "reviewed"
+    STATUS_CHOICES = (
+        (STATUS_DRAFT, "Draft"),
+        (STATUS_SUBMITTED, "Submitted"),
+        (STATUS_REVIEWED, "Reviewed"),
+    )
+
+    missionary = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="discipleship_reports",
+    )
+    missionary_name = models.CharField(
+        max_length=200,
+        blank=True,
+        help_text="Name of the missionary or designated church leader submitting this report.",
+    )
+    reporting_period = models.DateField(
+        help_text="Stored as the first day of the reporting month (YYYY-MM-01).",
+    )
+    church_context = models.CharField(
+        max_length=200,
+        blank=True,
+        help_text="Church or ministry context for this reporting period.",
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default=STATUS_DRAFT,
+        db_index=True,
+    )
+
+    # 1. Mandatory numerical indicators (14) — null allowed only while draft; 0 is distinct from null
+    people_reached = models.PositiveIntegerField(null=True, blank=True, verbose_name="Number of people reached")
+    heard_gospel = models.PositiveIntegerField(null=True, blank=True, verbose_name="Number of people who heard the Gospel")
+    decisions_follow_christ = models.PositiveIntegerField(null=True, blank=True, verbose_name="Number of people who made decisions to follow Christ")
+    referred_follow_up = models.PositiveIntegerField(null=True, blank=True, verbose_name="Number of people referred for follow-up")
+
+    people_followed_up = models.PositiveIntegerField(null=True, blank=True, verbose_name="Number of people followed up")
+    successfully_contacted = models.PositiveIntegerField(null=True, blank=True, verbose_name="Number of people successfully contacted")
+    connected_local_church = models.PositiveIntegerField(null=True, blank=True, verbose_name="Number of people connected to a local church")
+
+    enrolled_discipleship = models.PositiveIntegerField(null=True, blank=True, verbose_name="Number of people enrolled in discipleship")
+    active_disciples = models.PositiveIntegerField(null=True, blank=True, verbose_name="Number of active disciples")
+    discipleship_sessions = models.PositiveIntegerField(null=True, blank=True, verbose_name="Number of discipleship sessions conducted")
+    individual_mentoring = models.PositiveIntegerField(null=True, blank=True, verbose_name="Number of individual mentoring sessions")
+    group_bible_study = models.PositiveIntegerField(null=True, blank=True, verbose_name="Number of group Bible study sessions")
+
+    ministry_activities = models.PositiveIntegerField(null=True, blank=True, verbose_name="Number of disciples participating in ministry activities")
+    leadership_training = models.PositiveIntegerField(null=True, blank=True, verbose_name="Number receiving leadership training")
+
+    # 2. Optional numerical indicators (14) — null means not applicable / blank; 0 means explicitly zero
+    further_engagement = models.PositiveIntegerField(null=True, blank=True, verbose_name="Number of people who expressed interest in further engagement")
+
+    new_believers_attending = models.PositiveIntegerField(null=True, blank=True, verbose_name="Number of new believers attending church")
+    inactive_people = models.PositiveIntegerField(null=True, blank=True, verbose_name="Number of people who stopped responding or became inactive")
+
+    foundational_lessons = models.PositiveIntegerField(null=True, blank=True, verbose_name="Number of participants completing foundational discipleship lessons")
+
+    biblical_understanding = models.PositiveIntegerField(null=True, blank=True, verbose_name="Number of disciples demonstrating improved biblical understanding")
+    prayer_bible_habits = models.PositiveIntegerField(null=True, blank=True, verbose_name="Number developing consistent prayer and Bible-reading habits")
+    christian_character = models.PositiveIntegerField(null=True, blank=True, verbose_name="Number demonstrating growth in Christian character")
+    church_fellowship = models.PositiveIntegerField(null=True, blank=True, verbose_name="Number actively participating in church fellowship")
+    readiness_service = models.PositiveIntegerField(null=True, blank=True, verbose_name="Number showing readiness for Christian service")
+
+    ministry_responsibilities = models.PositiveIntegerField(null=True, blank=True, verbose_name="Number taking up ministry responsibilities")
+    mentored_leadership = models.PositiveIntegerField(null=True, blank=True, verbose_name="Number being mentored for leadership")
+
+    discipling_others = models.PositiveIntegerField(null=True, blank=True, verbose_name="Number of disciples actively discipling others")
+    multiplication_new_disciples = models.PositiveIntegerField(null=True, blank=True, verbose_name="Number of new disciples emerging through multiplication")
+    groups_established = models.PositiveIntegerField(null=True, blank=True, verbose_name="Number of discipleship groups established or led by trained disciples")
+
+    # 3. Narrative indicators (4)
+    testimonies = models.TextField(blank=True, verbose_name="Significant testimonies of spiritual transformation")
+    challenges = models.TextField(blank=True, verbose_name="Challenges affecting discipleship and spiritual growth")
+    pastoral_support = models.TextField(blank=True, verbose_name="Disciples requiring special attention or pastoral support")
+    next_month_plans = models.TextField(blank=True, verbose_name="Plans and priorities for the next month")
+
+    # Submission & review audit fields
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="reviewed_discipleship_reports",
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    reviewer_notes = models.TextField(blank=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-reporting_period", "-updated_at")
+        verbose_name = "Discipleship Report"
+        verbose_name_plural = "Discipleship Reports"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["missionary", "reporting_period"],
+                name="unique_missionary_reporting_period",
+            ),
+        ]
+        permissions = [
+            ("submit_discipleshipreport", "Can submit monthly discipleship reports"),
+            ("review_discipleshipreport", "Can review submitted monthly discipleship reports"),
+        ]
+
+    @property
+    def reporting_period_str(self):
+        return self.reporting_period.strftime("%Y-%m") if self.reporting_period else ""
+
+    def clean(self):
+        errors = {}
+        if self.reporting_period:
+            # Always normalize to first day of month
+            self.reporting_period = self.reporting_period.replace(day=1)
+            today = timezone.localdate()
+            current_month = today.replace(day=1)
+            if self.reporting_period > current_month:
+                errors["reporting_period"] = "Reporting period cannot be in the future."
+            elif self.reporting_period.year < MIN_REPORTING_YEAR:
+                errors["reporting_period"] = (
+                    f"Reporting period must be {MIN_REPORTING_YEAR}-01 or later."
+                )
+
+        if self.status in (self.STATUS_SUBMITTED, self.STATUS_REVIEWED):
+            if not (self.church_context or "").strip():
+                errors["church_context"] = "Church / ministry context is required before submission."
+            for field_name in MANDATORY_INDICATOR_FIELDS:
+                if getattr(self, field_name) is None:
+                    errors[field_name] = (
+                        "Required before submission. Enter 0 if none occurred; blank is not treated as zero."
+                    )
+
+        if errors:
+            raise ValidationError(errors)
+
+    def __str__(self):
+        display_name = self.missionary_name or self.missionary.get_full_name() or self.missionary.username
+        return f"{display_name} — {self.reporting_period_str} ({self.get_status_display()})"

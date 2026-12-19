@@ -1,5 +1,5 @@
 from django.urls import path
-from . import api_views
+from . import api_views, report_api_views
 
 urlpatterns = [
     path("home/", api_views.api_home, name="api_home"),
@@ -14,4 +14,19 @@ urlpatterns = [
     path("newsletter/subscribe/", api_views.api_newsletter_subscribe, name="api_newsletter_subscribe"),
     path("newsletter/unsubscribe/<uuid:token>/", api_views.api_newsletter_unsubscribe, name="api_newsletter_unsubscribe"),
     path("stats/", api_views.api_stats, name="api_stats"),
+
+    # Session authentication for missionary reporting
+    path("auth/csrf/", report_api_views.api_auth_csrf, name="api_auth_csrf"),
+    path("auth/me/", report_api_views.api_auth_me, name="api_auth_me"),
+    path("auth/login/", report_api_views.api_auth_login, name="api_auth_login"),
+    path("auth/logout/", report_api_views.api_auth_logout, name="api_auth_logout"),
+
+    # Private missionary discipleship reports
+    path("reports/", report_api_views.api_missionary_reports, name="api_missionary_reports"),
+    path("reports/<int:report_id>/", report_api_views.api_missionary_report_detail, name="api_missionary_report_detail"),
+
+    # Authorized mission reviewer endpoints
+    path("reports/review/", report_api_views.api_review_reports, name="api_review_reports"),
+    path("reports/review/<int:report_id>/", report_api_views.api_review_report_detail, name="api_review_report_detail"),
+    path("reports/review/<int:report_id>/acknowledge/", report_api_views.api_review_report_acknowledge, name="api_review_report_acknowledge"),
 ]

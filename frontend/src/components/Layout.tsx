@@ -342,6 +342,7 @@ const Footer = ({ footerData, status, onRetry }: FooterProps) => {
                 { label: 'Projects', to: '/projects' },
                 { label: 'Blog',     to: '/blog' },
                 { label: 'Contact',  to: '/contact' },
+                { label: 'Missionary Portal', to: '/missionary/reports' },
               ].map(link => (
                 <li key={link.to}>
                   <Link to={link.to} style={linkStyle}

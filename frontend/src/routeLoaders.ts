@@ -8,6 +8,7 @@ export const loadContact = () => import('./pages/Contact');
 export const loadDonate = () => import('./pages/Donate');
 export const loadVolunteer = () => import('./pages/Volunteer');
 export const loadUnsubscribe = () => import('./pages/Unsubscribe');
+export const loadMissionaryReports = () => import('./pages/MissionaryReports');
 
 type PublicRouteLoader = () => Promise<unknown>;
 
