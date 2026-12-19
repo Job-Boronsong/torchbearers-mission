@@ -41,7 +41,7 @@ from .models import (
     OPTIONAL_INDICATOR_FIELDS,
     NARRATIVE_INDICATOR_FIELDS,
 )
-from .report_api_views import user_can_review_reports
+from .report_api_views import build_discipleship_csv_response, user_can_review_reports
 
 from django.contrib.admin import AdminSite
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
@@ -516,8 +516,30 @@ class NewsletterAdmin(admin.ModelAdmin):
 # =====================================================
 # DISCIPLESHIP REPORTS (Authorized Reviewers Only)
 # =====================================================
+@admin.action(description="Export selected submitted/reviewed reports (CSV)")
+def export_discipleship_reports_csv(modeladmin, request, queryset):
+    if not user_can_review_reports(request.user):
+        return HttpResponse(
+            "Authorized mission reviewer permission is required.",
+            status=403,
+            content_type="text/plain; charset=utf-8",
+        )
+    allowed_qs = queryset.filter(
+        status__in=(
+            DiscipleshipReport.STATUS_SUBMITTED,
+            DiscipleshipReport.STATUS_REVIEWED,
+        )
+    ).select_related("missionary", "reviewed_by")
+    return build_discipleship_csv_response(
+        allowed_qs,
+        filename="discipleship-reports-selected.csv",
+        mode="reports",
+    )
+
+
 @admin.register(DiscipleshipReport)
 class DiscipleshipReportAdmin(admin.ModelAdmin):
+    actions = [export_discipleship_reports_csv]
     list_display = (
         "reporting_period_display",
         "missionary_display",

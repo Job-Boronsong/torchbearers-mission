@@ -1,3 +1,4 @@
+import csv
 from datetime import date
 import json
 import logging
@@ -8,7 +9,7 @@ from django.contrib.auth import authenticate, get_user_model, login, logout
 from django.core.mail import send_mail
 from django.db import IntegrityError, transaction
 from django.db.models import Q
-from django.http import JsonResponse
+from django.http import HttpResponse, JsonResponse
 from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.csrf import ensure_csrf_cookie
@@ -667,12 +668,145 @@ def api_missionary_report_detail(request, report_id):
 
 
 # ========================= AUTHORIZED REVIEWER API =========================
-@require_GET
-def api_review_reports(request):
-    auth_error = _require_authenticated_role(request, role="reviewer")
-    if auth_error:
-        return auth_error
+CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
+
+def _csv_safe_text(value):
+    text = "" if value is None else str(value)
+    if text and text[0] in CSV_FORMULA_PREFIXES:
+        return f"'{text}"
+    return text
+
+
+def _csv_count_cell(value):
+    """Preserve explicit 0 as '0' while keeping unreported/blank None as ''."""
+    if value is None:
+        return ""
+    return str(value)
+
+
+def _field_verbose_label(field_name):
+    return str(DiscipleshipReport._meta.get_field(field_name).verbose_name)
+
+
+def build_discipleship_summary(reports):
+    report_list = list(reports)
+    total_reports = len(report_list)
+    submitted_count = sum(
+        1 for r in report_list if r.status == DiscipleshipReport.STATUS_SUBMITTED
+    )
+    reviewed_count = sum(
+        1 for r in report_list if r.status == DiscipleshipReport.STATUS_REVIEWED
+    )
+    periods = sorted({r.reporting_period_str for r in report_list}, reverse=True)
+
+    def summarize_fields(fields):
+        result = {}
+        for field in fields:
+            values = [getattr(r, field) for r in report_list]
+            non_null = [v for v in values if v is not None]
+            reported_count = len(non_null)
+            zero_count = sum(1 for v in non_null if v == 0)
+            blank_count = total_reports - reported_count
+            result[field] = {
+                "total": sum(non_null) if reported_count > 0 else None,
+                "reported_count": reported_count,
+                "zero_count": zero_count,
+                "blank_count": blank_count,
+            }
+        return result
+
+    return {
+        "total_reports": total_reports,
+        "submitted_count": submitted_count,
+        "reviewed_count": reviewed_count,
+        "periods": periods,
+        "mandatory": summarize_fields(MANDATORY_INDICATOR_FIELDS),
+        "optional": summarize_fields(OPTIONAL_INDICATOR_FIELDS),
+    }
+
+
+def build_discipleship_csv_response(reports, *, filename, mode="reports"):
+    report_list = list(reports)
+    response = HttpResponse(content_type="text/csv; charset=utf-8")
+    response["Content-Disposition"] = f'attachment; filename="{filename}"'
+    writer = csv.writer(response)
+
+    if mode == "summary":
+        summary = build_discipleship_summary(report_list)
+        writer.writerow([
+            "Section",
+            "Indicator",
+            "Total",
+            "Reports With Value",
+            "Explicit Zero Reports",
+            "Blank / Not Applicable Reports",
+            "Total Matching Reports",
+        ])
+        for section_label, fields, section_key in (
+            ("Mandatory", MANDATORY_INDICATOR_FIELDS, "mandatory"),
+            ("Optional", OPTIONAL_INDICATOR_FIELDS, "optional"),
+        ):
+            for field in fields:
+                stats = summary[section_key][field]
+                writer.writerow([
+                    section_label,
+                    _field_verbose_label(field),
+                    _csv_count_cell(stats["total"]),
+                    str(stats["reported_count"]),
+                    str(stats["zero_count"]),
+                    str(stats["blank_count"]),
+                    str(summary["total_reports"]),
+                ])
+        return _no_store(response)
+
+    header = [
+        "Reporting Period",
+        "Status",
+        "Missionary Name",
+        "Missionary Username",
+        "Church / Ministry Context",
+        "Submitted At",
+        "Reviewed At",
+        "Reviewed By",
+        "Reviewer Notes",
+        *[_field_verbose_label(f) for f in MANDATORY_INDICATOR_FIELDS],
+        *[_field_verbose_label(f) for f in OPTIONAL_INDICATOR_FIELDS],
+        *[_field_verbose_label(f) for f in NARRATIVE_INDICATOR_FIELDS],
+    ]
+    writer.writerow(header)
+
+    for report in report_list:
+        missionary_display = (
+            report.missionary_name.strip()
+            or report.missionary.get_full_name().strip()
+            or report.missionary.username
+        )
+        reviewed_by_name = (
+            report.reviewed_by.get_full_name().strip() or report.reviewed_by.username
+            if report.reviewed_by
+            else ""
+        )
+        row = [
+            report.reporting_period_str,
+            report.status,
+            _csv_safe_text(missionary_display),
+            _csv_safe_text(report.missionary.username),
+            _csv_safe_text(report.church_context),
+            report.submitted_at.isoformat() if report.submitted_at else "",
+            report.reviewed_at.isoformat() if report.reviewed_at else "",
+            _csv_safe_text(reviewed_by_name),
+            _csv_safe_text(report.reviewer_notes),
+            *[_csv_count_cell(getattr(report, f)) for f in MANDATORY_INDICATOR_FIELDS],
+            *[_csv_count_cell(getattr(report, f)) for f in OPTIONAL_INDICATOR_FIELDS],
+            *[_csv_safe_text(getattr(report, f)) for f in NARRATIVE_INDICATOR_FIELDS],
+        ]
+        writer.writerow(row)
+
+    return _no_store(response)
+
+
+def _filter_review_queryset(request):
     qs = (
         DiscipleshipReport.objects.filter(
             status__in=(
@@ -688,7 +822,7 @@ def api_review_reports(request):
     if period_filter:
         period_date, period_err = _parse_reporting_period(period_filter)
         if period_err:
-            return _json_response({"error": period_err}, status=400)
+            return None, None, _json_response({"error": period_err}, status=400)
         qs = qs.filter(reporting_period=period_date)
 
     status_filter = (request.GET.get("status") or "").strip().lower()
@@ -697,9 +831,13 @@ def api_review_reports(request):
             DiscipleshipReport.STATUS_SUBMITTED,
             DiscipleshipReport.STATUS_REVIEWED,
         ):
-            return _json_response(
-                {"error": "Status filter must be 'submitted' or 'reviewed'."},
-                status=400,
+            return (
+                None,
+                None,
+                _json_response(
+                    {"error": "Status filter must be 'submitted' or 'reviewed'."},
+                    status=400,
+                ),
             )
         qs = qs.filter(status=status_filter)
 
@@ -713,9 +851,52 @@ def api_review_reports(request):
             | Q(missionary__last_name__icontains=search)
         )
 
+    filters_meta = {
+        "period": period_filter,
+        "status": status_filter,
+        "q": search,
+    }
+    return qs, filters_meta, None
+
+
+@require_GET
+def api_review_reports(request):
+    auth_error = _require_authenticated_role(request, role="reviewer")
+    if auth_error:
+        return auth_error
+
+    qs, _, filter_error = _filter_review_queryset(request)
+    if filter_error:
+        return filter_error
+
+    report_list = list(qs)
     return _json_response({
-        "reports": [_serialize_report(r, include_details=False) for r in qs],
+        "reports": [_serialize_report(r, include_details=False) for r in report_list],
+        "summary": build_discipleship_summary(report_list),
     })
+
+
+@require_GET
+def api_review_reports_export(request):
+    auth_error = _require_authenticated_role(request, role="reviewer")
+    if auth_error:
+        return auth_error
+
+    mode = (request.GET.get("mode") or "reports").strip().lower()
+    if mode not in ("reports", "summary"):
+        return _json_response(
+            {"error": "Export mode must be 'reports' or 'summary'."},
+            status=400,
+        )
+
+    qs, filters_meta, filter_error = _filter_review_queryset(request)
+    if filter_error:
+        return filter_error
+
+    period_slug = filters_meta["period"] or "all-periods"
+    prefix = "discipleship-summary" if mode == "summary" else "discipleship-reports"
+    filename = f"{prefix}-{period_slug}.csv"
+    return build_discipleship_csv_response(qs, filename=filename, mode=mode)
 
 
 @require_GET

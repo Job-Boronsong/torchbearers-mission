@@ -13,6 +13,7 @@ import {
 import {
   acknowledgeReviewReport,
   createMyReport,
+  downloadReviewReportsCsv,
   extractApiError,
   fetchAuthSession,
   getMyReport,
@@ -27,6 +28,7 @@ import type {
   AuthUser,
   DiscipleshipReportDetail,
   DiscipleshipReportSummary,
+  DiscipleshipReviewSummary,
   ReportWritePayload,
 } from '../reportingApi';
 import './MissionaryReports.css';
@@ -153,7 +155,10 @@ const MissionaryReports = () => {
 
   // Reviewer state
   const [reviewReports, setReviewReports] = useState<DiscipleshipReportSummary[]>([]);
+  const [reviewSummary, setReviewSummary] = useState<DiscipleshipReviewSummary | null>(null);
   const [reviewLoading, setReviewLoading] = useState(false);
+  const [reviewExporting, setReviewExporting] = useState<'reports' | 'summary' | null>(null);
+  const [showSummaryDetails, setShowSummaryDetails] = useState(true);
   const [reviewFilterPeriod, setReviewFilterPeriod] = useState('');
   const [reviewFilterStatus, setReviewFilterStatus] = useState('');
   const [reviewFilterQuery, setReviewFilterQuery] = useState('');
@@ -177,12 +182,18 @@ const MissionaryReports = () => {
   }, []);
 
   const loadReviewQueue = useCallback(
-    async (filters?: { period?: string; status?: string; q?: string }) => {
+    async (
+      filters?: { period?: string; status?: string; q?: string },
+      options?: { clearBanner?: boolean },
+    ) => {
       setReviewLoading(true);
-      setReviewBanner(null);
+      if (options?.clearBanner !== false) {
+        setReviewBanner(null);
+      }
       try {
-        const list = await listReviewReports(filters ?? {});
-        setReviewReports(list);
+        const result = await listReviewReports(filters ?? {});
+        setReviewReports(result.reports);
+        setReviewSummary(result.summary);
       } catch (err) {
         const { data } = extractApiError(err);
         setReviewBanner({
@@ -196,6 +207,38 @@ const MissionaryReports = () => {
     [],
   );
 
+  const handleExportCsv = async (mode: 'reports' | 'summary') => {
+    setReviewExporting(mode);
+    setReviewBanner(null);
+    try {
+      const filename = await downloadReviewReportsCsv(
+        {
+          period: reviewFilterPeriod,
+          status: reviewFilterStatus,
+          q: reviewFilterQuery,
+        },
+        mode,
+      );
+      setReviewBanner({
+        type: 'success',
+        text: `Downloaded ${filename}. Blank optional indicators are kept empty (not coerced to 0).`,
+      });
+    } catch (err) {
+      const { status, data } = extractApiError(err);
+      if (status === 401) {
+        setUser(null);
+        setLoginError('Your session expired. Please sign in again.');
+        return;
+      }
+      setReviewBanner({
+        type: 'error',
+        text: data.error || 'Could not export CSV for the selected filters.',
+      });
+    } finally {
+      setReviewExporting(null);
+    }
+  };
+
   const bootstrapForUser = useCallback(
     async (signedInUser: AuthUser | null) => {
       setUser(signedInUser);
@@ -203,6 +246,7 @@ const MissionaryReports = () => {
         setFormState(null);
         setMyReports([]);
         setReviewReports([]);
+        setReviewSummary(null);
         setSelectedReviewReport(null);
         return;
       }
@@ -264,6 +308,7 @@ const MissionaryReports = () => {
       setFormState(null);
       setMyReports([]);
       setReviewReports([]);
+      setReviewSummary(null);
       setSelectedReviewReport(null);
       setFieldErrors({});
       setFormMessage(null);
@@ -1346,15 +1391,35 @@ const MissionaryReports = () => {
             </div>
           ) : (
             <div>
-              <div style={{ marginBottom: 18 }}>
-                <div className="dr-eyebrow">Authorized leadership access</div>
-                <h1 style={{ margin: '0 0 6px', fontSize: '1.6rem', color: '#203650' }}>
-                  Submitted discipleship reports
-                </h1>
-                <p style={{ margin: 0, color: '#617287', fontSize: '0.9rem' }}>
-                  Only submitted and reviewed reports appear here. Unsubmitted missionary drafts
-                  remain private.
-                </p>
+              <div className="dr-review-head">
+                <div>
+                  <div className="dr-eyebrow">Authorized leadership access</div>
+                  <h1 style={{ margin: '0 0 6px', fontSize: '1.6rem', color: '#203650' }}>
+                    Submitted discipleship reports
+                  </h1>
+                  <p style={{ margin: 0, color: '#617287', fontSize: '0.9rem' }}>
+                    Only submitted and reviewed reports appear here. Unsubmitted missionary drafts
+                    remain private.
+                  </p>
+                </div>
+                <div className="dr-export-actions">
+                  <button
+                    type="button"
+                    className="dr-btn"
+                    disabled={reviewLoading || reviewExporting !== null || reviewReports.length === 0}
+                    onClick={() => void handleExportCsv('summary')}
+                  >
+                    {reviewExporting === 'summary' ? 'Exporting…' : 'Export summary CSV'}
+                  </button>
+                  <button
+                    type="button"
+                    className="dr-btn primary"
+                    disabled={reviewLoading || reviewExporting !== null || reviewReports.length === 0}
+                    onClick={() => void handleExportCsv('reports')}
+                  >
+                    {reviewExporting === 'reports' ? 'Exporting…' : 'Export reports CSV'}
+                  </button>
+                </div>
               </div>
 
               <form
@@ -1403,6 +1468,88 @@ const MissionaryReports = () => {
                   Filter
                 </button>
               </form>
+
+              {reviewSummary && reviewSummary.total_reports > 0 && (
+                <section className="dr-card dr-summary-card" aria-label="Monthly discipleship summary">
+                  <div className="dr-card-head">
+                    <div>
+                      <div className="dr-eyebrow">
+                        {reviewFilterPeriod
+                          ? `Period totals · ${formatReportingPeriod(reviewFilterPeriod)}`
+                          : 'Filtered totals'}
+                      </div>
+                      <h2 style={{ fontSize: '1.15rem', margin: '4px 0 2px' }}>
+                        Discipleship summary ({reviewSummary.total_reports}{' '}
+                        {reviewSummary.total_reports === 1 ? 'report' : 'reports'})
+                      </h2>
+                      <div className="dr-card-desc">
+                        {reviewSummary.submitted_count} submitted · {reviewSummary.reviewed_count}{' '}
+                        reviewed. Explicit 0 counts are included; blank optional indicators stay
+                        empty and are never treated as 0.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="dr-btn"
+                      onClick={() => setShowSummaryDetails(prev => !prev)}
+                    >
+                      {showSummaryDetails ? 'Hide indicator totals' : 'Show indicator totals'}
+                    </button>
+                  </div>
+
+                  {showSummaryDetails && (
+                    <div className="dr-fields" style={{ paddingTop: 16 }}>
+                      <h3 className="dr-subtitle">Mandatory indicator totals (14)</h3>
+                      <div className="dr-review-grid" style={{ marginBottom: 18 }}>
+                        {MANDATORY_GROUPS.flatMap(group => group.indicators).map(ind => {
+                          const stat = reviewSummary.mandatory[ind.key];
+                          const isBlank = !stat || stat.total === null;
+                          return (
+                            <div className="dr-review-item" key={ind.key}>
+                              <div className="dr-review-meta">
+                                <span className="dr-review-label">{ind.label}</span>
+                                {stat && (
+                                  <span className="dr-review-def">
+                                    {stat.reported_count} of {reviewSummary.total_reports} reported
+                                    {stat.zero_count > 0 ? ` · ${stat.zero_count} zero` : ''}
+                                  </span>
+                                )}
+                              </div>
+                              <span className={`dr-review-val ${isBlank ? 'blank' : ''}`}>
+                                {isBlank ? 'Not reported (blank)' : stat.total}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <h3 className="dr-subtitle">Optional indicator totals (14)</h3>
+                      <div className="dr-review-grid">
+                        {OPTIONAL_GROUPS.flatMap(group => group.indicators).map(ind => {
+                          const stat = reviewSummary.optional[ind.key];
+                          const isBlank = !stat || stat.total === null;
+                          return (
+                            <div className="dr-review-item" key={ind.key}>
+                              <div className="dr-review-meta">
+                                <span className="dr-review-label">{ind.label}</span>
+                                {stat && (
+                                  <span className="dr-review-def">
+                                    {stat.reported_count} reported · {stat.blank_count} blank
+                                    {stat.zero_count > 0 ? ` · ${stat.zero_count} zero` : ''}
+                                  </span>
+                                )}
+                              </div>
+                              <span className={`dr-review-val ${isBlank ? 'blank' : ''}`}>
+                                {isBlank ? 'Not reported (blank)' : stat.total}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </section>
+              )}
 
               <div className="dr-table-wrap">
                 {reviewLoading ? (

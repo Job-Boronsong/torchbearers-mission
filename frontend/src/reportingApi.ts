@@ -75,6 +75,27 @@ export interface DiscipleshipReportDetail extends DiscipleshipReportSummary {
   narrative: Record<string, string>;
 }
 
+export interface IndicatorSummaryStat {
+  total: number | null;
+  reported_count: number;
+  zero_count: number;
+  blank_count: number;
+}
+
+export interface DiscipleshipReviewSummary {
+  total_reports: number;
+  submitted_count: number;
+  reviewed_count: number;
+  periods: string[];
+  mandatory: Record<string, IndicatorSummaryStat>;
+  optional: Record<string, IndicatorSummaryStat>;
+}
+
+export interface ReviewQueueResponse {
+  reports: DiscipleshipReportSummary[];
+  summary: DiscipleshipReviewSummary;
+}
+
 export interface ReportWritePayload {
   action: 'draft' | 'submit';
   reporting_period: string;
@@ -155,13 +176,49 @@ export const listReviewReports = async (filters: {
   period?: string;
   status?: string;
   q?: string;
-} = {}): Promise<DiscipleshipReportSummary[]> => {
+} = {}): Promise<ReviewQueueResponse> => {
   const params: Record<string, string> = {};
   if (filters.period) params.period = filters.period;
   if (filters.status) params.status = filters.status;
   if (filters.q) params.q = filters.q;
-  const { data } = await privateApi.get<{ reports: DiscipleshipReportSummary[] }>('/reports/review/', { params });
-  return data.reports;
+  const { data } = await privateApi.get<ReviewQueueResponse>('/reports/review/', { params });
+  return data;
+};
+
+export const downloadReviewReportsCsv = async (
+  filters: { period?: string; status?: string; q?: string } = {},
+  mode: 'reports' | 'summary' = 'reports',
+): Promise<string> => {
+  const params: Record<string, string> = { mode };
+  if (filters.period) params.period = filters.period;
+  if (filters.status) params.status = filters.status;
+  if (filters.q) params.q = filters.q;
+
+  const response = await privateApi.get<Blob>('/reports/review/export/', {
+    params,
+    responseType: 'blob',
+  });
+
+  const disposition = String(response.headers['content-disposition'] ?? '');
+  const filenameMatch = /filename="?([^";]+)"?/i.exec(disposition);
+  const periodSlug = filters.period || 'all-periods';
+  const fallbackName =
+    mode === 'summary'
+      ? `discipleship-summary-${periodSlug}.csv`
+      : `discipleship-reports-${periodSlug}.csv`;
+  const filename = filenameMatch?.[1] || fallbackName;
+
+  const blob = new Blob([response.data], { type: 'text/csv;charset=utf-8;' });
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.setAttribute('download', filename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.URL.revokeObjectURL(url);
+
+  return filename;
 };
 
 export const getReviewReport = async (reportId: number): Promise<DiscipleshipReportDetail> => {
