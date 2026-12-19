@@ -947,6 +947,96 @@ def api_review_reports_export(request):
     return build_discipleship_csv_response(qs, filename=filename, mode=mode)
 
 
+def _get_active_missionaries_queryset():
+    User = get_user_model()
+    return (
+        User.objects.filter(is_active=True)
+        .filter(
+            Q(userprofile__is_missionary=True)
+            | Q(
+                user_permissions__codename="submit_discipleshipreport",
+                user_permissions__content_type__app_label="core",
+            )
+            | Q(
+                groups__permissions__codename="submit_discipleshipreport",
+                groups__permissions__content_type__app_label="core",
+            )
+        )
+        .select_related("userprofile")
+        .distinct()
+        .order_by("first_name", "last_name", "username")
+    )
+
+
+def _serialize_missing_missionary(user):
+    profile = getattr(user, "userprofile", None)
+    full_name = user.get_full_name().strip() or user.username
+    return {
+        "id": user.id,
+        "username": user.username,
+        "full_name": full_name,
+        "email": user.email,
+        "default_ministry_context": profile.default_ministry_context if profile else "",
+    }
+
+
+def build_monthly_compliance(period_date):
+    """
+    Build submission compliance data for a single YYYY-MM period.
+    Only considers submitted and reviewed reports; private drafts are never
+    queried or exposed.
+    """
+    active_missionaries = list(_get_active_missionaries_queryset())
+    submitted_missionary_ids = set(
+        DiscipleshipReport.objects.filter(
+            reporting_period=period_date,
+            status__in=(
+                DiscipleshipReport.STATUS_SUBMITTED,
+                DiscipleshipReport.STATUS_REVIEWED,
+            ),
+        ).values_list("missionary_id", flat=True)
+    )
+    missing_missionaries = [
+        _serialize_missing_missionary(user)
+        for user in active_missionaries
+        if user.id not in submitted_missionary_ids
+    ]
+    total_active = len(active_missionaries)
+    missing_count = len(missing_missionaries)
+    submitted_count = total_active - missing_count
+    compliance_rate = (
+        round((submitted_count / total_active) * 100, 1) if total_active > 0 else None
+    )
+    return {
+        "period": period_date.strftime("%Y-%m"),
+        "total_active_missionaries": total_active,
+        "submitted_count": submitted_count,
+        "missing_count": missing_count,
+        "compliance_rate": compliance_rate,
+        "missing_missionaries": missing_missionaries,
+    }
+
+
+@require_GET
+def api_review_compliance(request):
+    auth_error = _require_authenticated_role(request, role="reviewer")
+    if auth_error:
+        return auth_error
+
+    raw_period = (request.GET.get("period") or "").strip()
+    if not raw_period:
+        return _json_response(
+            {"error": "Query parameter 'period' (YYYY-MM) is required."},
+            status=400,
+        )
+
+    period_date, period_err = _parse_reporting_period(raw_period)
+    if period_err:
+        return _json_response({"error": period_err}, status=400)
+
+    return _json_response(build_monthly_compliance(period_date))
+
+
 @require_GET
 def api_review_report_detail(request, report_id):
     auth_error = _require_authenticated_role(request, role="reviewer")
