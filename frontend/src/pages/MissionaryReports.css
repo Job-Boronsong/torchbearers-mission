@@ -631,6 +631,12 @@
   color: var(--dr-green);
 }
 
+.dr-pill.missing {
+  background: var(--dr-amber-bg);
+  color: var(--dr-amber);
+  border: 1px solid #f0dfc5;
+}
+
 .dr-table-wrap {
   background: #fff;
   border: 1px solid var(--dr-line);
@@ -796,6 +802,41 @@
 
 .dr-summary-card {
   margin-bottom: 18px;
+}
+
+.dr-compliance-card {
+  margin-bottom: 18px;
+}
+
+.dr-compliance-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.dr-compliance-empty {
+  padding: 18px 22px;
+  font-size: 0.88rem;
+  color: var(--dr-muted);
+}
+
+.dr-compliance-complete {
+  padding: 16px 22px;
+  font-size: 0.88rem;
+  color: var(--dr-green);
+  background: var(--dr-green-bg);
+  font-weight: 600;
+}
+
+.dr-compliance-email {
+  color: var(--dr-blue);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.dr-compliance-email:hover {
+  text-decoration: underline;
 }
 
 @media (max-width: 860px) {

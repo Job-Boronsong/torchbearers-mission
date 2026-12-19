@@ -28,6 +28,7 @@ urlpatterns = [
     # Authorized mission reviewer endpoints
     path("reports/review/", report_api_views.api_review_reports, name="api_review_reports"),
     path("reports/review/export/", report_api_views.api_review_reports_export, name="api_review_reports_export"),
+    path("reports/review/compliance/", report_api_views.api_review_compliance, name="api_review_compliance"),
     path("reports/review/<int:report_id>/", report_api_views.api_review_report_detail, name="api_review_report_detail"),
     path("reports/review/<int:report_id>/acknowledge/", report_api_views.api_review_report_acknowledge, name="api_review_report_acknowledge"),
 ]

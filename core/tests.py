@@ -1358,5 +1358,189 @@ class DiscipleshipReportingSecurityAndWorkflowTests(TestCase):
             "",
         )
 
+    def test_review_compliance_blocks_non_reviewers_and_validates_period(self):
+        compliance_url = reverse("api_review_compliance")
+
+        # 1. Unauthenticated -> 401
+        anon_resp = self.client.get(compliance_url, {"period": self.previous_period})
+        self.assertEqual(anon_resp.status_code, 401)
+        self.assertEqual(anon_resp["Cache-Control"], "no-store, private")
+
+        # 2. Missionary without reviewer permission -> 403
+        self.client.force_login(self.missionary_a)
+        miss_resp = self.client.get(compliance_url, {"period": self.previous_period})
+        self.assertEqual(miss_resp.status_code, 403)
+
+        # 3. Regular staff without reviewer permission -> 403
+        self.client.force_login(self.regular_staff)
+        staff_resp = self.client.get(compliance_url, {"period": self.previous_period})
+        self.assertEqual(staff_resp.status_code, 403)
+
+        # 4. Reviewer with forced password change -> 403
+        User = get_user_model()
+        locked_reviewer = User.objects.create_user(
+            username="locked_reviewer",
+            email="locked_rev@torchbearersmission.org",
+            password="StrongPassword!123",
+            is_staff=True,
+        )
+        UserProfile.objects.filter(user=locked_reviewer).update(
+            must_change_password=True,
+            is_report_reviewer=True,
+        )
+        self.client.force_login(locked_reviewer)
+        locked_resp = self.client.get(compliance_url, {"period": self.previous_period})
+        self.assertEqual(locked_resp.status_code, 403)
+
+        # 5. Authorized reviewer: period validation (missing, malformed, future -> 400)
+        self.client.force_login(self.reviewer)
+        self.assertEqual(self.client.get(compliance_url).status_code, 400)
+        self.assertEqual(self.client.get(compliance_url, {"period": "2025"}).status_code, 400)
+        self.assertEqual(self.client.get(compliance_url, {"period": "2025-13"}).status_code, 400)
+        self.assertEqual(
+            self.client.get(compliance_url, {"period": self.future_period}).status_code,
+            400,
+        )
+
+    def test_review_compliance_lists_missing_active_missionaries_without_exposing_drafts(self):
+        User = get_user_model()
+
+        # Inactive missionary must be excluded
+        inactive_missionary = User.objects.create_user(
+            username="inactive_missionary",
+            email="inactive@torchbearersmission.org",
+            first_name="Retired",
+            last_name="Worker",
+            password="StrongPassword!123",
+            is_active=False,
+        )
+        UserProfile.objects.filter(user=inactive_missionary).update(
+            must_change_password=False,
+            is_missionary=True,
+        )
+
+        # Active user granted submit_discipleshipreport permission directly must be included
+        perm_missionary = User.objects.create_user(
+            username="perm_missionary",
+            email="perm@torchbearersmission.org",
+            first_name="Esi",
+            last_name="Boateng",
+            password="StrongPassword!123",
+        )
+        UserProfile.objects.filter(user=perm_missionary).update(
+            must_change_password=False,
+            is_missionary=False,
+            default_ministry_context="Kumasi Outreach Hub",
+        )
+        content_type = ContentType.objects.get_for_model(DiscipleshipReport)
+        submit_perm = Permission.objects.get(
+            content_type=content_type,
+            codename="submit_discipleshipreport",
+        )
+        perm_missionary.user_permissions.add(submit_perm)
+
+        # Superuser without missionary role/permission must NOT be counted as a missionary
+        admin_only = User.objects.create_superuser(
+            username="admin_only",
+            email="admin@torchbearersmission.org",
+            password="StrongPassword!123",
+        )
+        UserProfile.objects.filter(user=admin_only).update(
+            must_change_password=False,
+            is_missionary=False,
+        )
+
+        # missionary_a submits a report for previous_period
+        self.client.force_login(self.missionary_a)
+        sub_resp = self.client.post(
+            reverse("api_missionary_reports"),
+            data=json.dumps(self._complete_payload(period=self.previous_period, action="submit")),
+            content_type="application/json",
+        )
+        self.assertEqual(sub_resp.status_code, 201)
+        report_a_id = sub_resp.json()["report"]["id"]
+
+        # missionary_b saves ONLY a private draft for previous_period, plus a submitted report for another month
+        self.client.force_login(self.missionary_b)
+        draft_resp = self.client.post(
+            reverse("api_missionary_reports"),
+            data=json.dumps({
+                "action": "draft",
+                "reporting_period": self.previous_period,
+                "church_context": "Secret Private Draft Fellowship",
+                "mandatory": {"people_reached": 777},
+                "narrative": {
+                    "challenges": "Confidential draft challenge text",
+                    "pastoral_support": "Private pastoral note",
+                },
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(draft_resp.status_code, 201)
+
+        other_month = "2024-11" if self.previous_period != "2024-11" else "2024-10"
+        other_sub_resp = self.client.post(
+            reverse("api_missionary_reports"),
+            data=json.dumps(self._complete_payload(period=other_month, action="submit")),
+            content_type="application/json",
+        )
+        self.assertEqual(other_sub_resp.status_code, 201)
+
+        # Reviewer checks compliance for previous_period
+        self.client.force_login(self.reviewer)
+        compliance_url = reverse("api_review_compliance")
+        resp = self.client.get(compliance_url, {"period": self.previous_period})
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp["Cache-Control"], "no-store, private")
+
+        raw_body = resp.content.decode("utf-8")
+        # Private draft details must never leak into the compliance payload
+        self.assertNotIn("Secret Private Draft Fellowship", raw_body)
+        self.assertNotIn("Confidential draft challenge text", raw_body)
+        self.assertNotIn("Private pastoral note", raw_body)
+        self.assertNotIn("777", raw_body)
+        self.assertNotIn("draft", raw_body.lower())
+
+        data = resp.json()
+        self.assertEqual(data["period"], self.previous_period)
+        # Active missionaries: missionary_a, missionary_b, locked_password_missionary, perm_missionary
+        self.assertEqual(data["total_active_missionaries"], 4)
+        self.assertEqual(data["submitted_count"], 1)
+        self.assertEqual(data["missing_count"], 3)
+        self.assertEqual(data["compliance_rate"], 25.0)
+
+        missing_usernames = {m["username"] for m in data["missing_missionaries"]}
+        self.assertEqual(
+            missing_usernames,
+            {"missionary_b", "new_missionary", "perm_missionary"},
+        )
+        self.assertNotIn("missionary_a", missing_usernames)
+        self.assertNotIn("inactive_missionary", missing_usernames)
+        self.assertNotIn("mission_reviewer", missing_usernames)
+        self.assertNotIn("blog_editor", missing_usernames)
+        self.assertNotIn("admin_only", missing_usernames)
+
+        expected_keys = {"id", "username", "full_name", "email", "default_ministry_context"}
+        for item in data["missing_missionaries"]:
+            self.assertEqual(set(item.keys()), expected_keys)
+
+        # Marking missionary_a's report as reviewed keeps missionary_a compliant
+        ack_resp = self.client.post(
+            reverse("api_review_report_acknowledge", args=[report_a_id]),
+            data=json.dumps({"reviewer_notes": "Reviewed and appreciated."}),
+            content_type="application/json",
+        )
+        self.assertEqual(ack_resp.status_code, 200)
+
+        resp_after_review = self.client.get(compliance_url, {"period": self.previous_period})
+        self.assertEqual(resp_after_review.status_code, 200)
+        data_after = resp_after_review.json()
+        self.assertEqual(data_after["submitted_count"], 1)
+        self.assertEqual(data_after["missing_count"], 3)
+        self.assertNotIn(
+            "missionary_a",
+            {m["username"] for m in data_after["missing_missionaries"]},
+        )
+
 
 

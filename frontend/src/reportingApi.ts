@@ -96,6 +96,23 @@ export interface ReviewQueueResponse {
   summary: DiscipleshipReviewSummary;
 }
 
+export interface MissingMissionary {
+  id: number;
+  username: string;
+  full_name: string;
+  email: string;
+  default_ministry_context: string;
+}
+
+export interface DiscipleshipReviewCompliance {
+  period: string;
+  total_active_missionaries: number;
+  submitted_count: number;
+  missing_count: number;
+  compliance_rate: number | null;
+  missing_missionaries: MissingMissionary[];
+}
+
 export interface ReportWritePayload {
   action: 'draft' | 'submit';
   reporting_period: string;
@@ -195,6 +212,16 @@ export const listReviewReports = async (
 ): Promise<ReviewQueueResponse> => {
   const params = buildReviewFilterQuery(filters);
   const { data } = await privateApi.get<ReviewQueueResponse>('/reports/review/', { params });
+  return data;
+};
+
+export const getReviewCompliance = async (
+  period: string,
+): Promise<DiscipleshipReviewCompliance> => {
+  const { data } = await privateApi.get<DiscipleshipReviewCompliance>(
+    '/reports/review/compliance/',
+    { params: { period } },
+  );
   return data;
 };
 

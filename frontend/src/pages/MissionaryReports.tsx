@@ -19,6 +19,7 @@ import {
   extractApiError,
   fetchAuthSession,
   getMyReport,
+  getReviewCompliance,
   getReviewReport,
   listMyReports,
   listReviewReports,
@@ -30,6 +31,7 @@ import type {
   AuthUser,
   DiscipleshipReportDetail,
   DiscipleshipReportSummary,
+  DiscipleshipReviewCompliance,
   DiscipleshipReviewSummary,
   ReportWritePayload,
 } from '../reportingApi';
@@ -158,9 +160,11 @@ const MissionaryReports = () => {
   // Reviewer state
   const [reviewReports, setReviewReports] = useState<DiscipleshipReportSummary[]>([]);
   const [reviewSummary, setReviewSummary] = useState<DiscipleshipReviewSummary | null>(null);
+  const [reviewCompliance, setReviewCompliance] = useState<DiscipleshipReviewCompliance | null>(null);
   const [reviewLoading, setReviewLoading] = useState(false);
   const [reviewExporting, setReviewExporting] = useState<'reports' | 'summary' | null>(null);
   const [showSummaryDetails, setShowSummaryDetails] = useState(true);
+  const [showMissingMissionaries, setShowMissingMissionaries] = useState(true);
   const [reviewFilterFromPeriod, setReviewFilterFromPeriod] = useState('');
   const [reviewFilterToPeriod, setReviewFilterToPeriod] = useState('');
   const [reviewFilterStatus, setReviewFilterStatus] = useState('');
@@ -206,11 +210,27 @@ const MissionaryReports = () => {
       if (options?.clearBanner !== false) {
         setReviewBanner(null);
       }
+      const singlePeriod =
+        filters?.from_period && filters?.to_period && filters.from_period === filters.to_period
+          ? filters.from_period
+          : null;
       try {
-        const result = await listReviewReports(filters ?? {});
-        setReviewReports(result.reports);
-        setReviewSummary(result.summary);
+        if (singlePeriod) {
+          const [result, compliance] = await Promise.all([
+            listReviewReports(filters ?? {}),
+            getReviewCompliance(singlePeriod),
+          ]);
+          setReviewReports(result.reports);
+          setReviewSummary(result.summary);
+          setReviewCompliance(compliance);
+        } else {
+          const result = await listReviewReports(filters ?? {});
+          setReviewReports(result.reports);
+          setReviewSummary(result.summary);
+          setReviewCompliance(null);
+        }
       } catch (err) {
+        setReviewCompliance(null);
         const { data } = extractApiError(err);
         setReviewBanner({
           type: 'error',
@@ -286,6 +306,7 @@ const MissionaryReports = () => {
         setMyReports([]);
         setReviewReports([]);
         setReviewSummary(null);
+        setReviewCompliance(null);
         setSelectedReviewReport(null);
         return;
       }
@@ -348,6 +369,7 @@ const MissionaryReports = () => {
       setMyReports([]);
       setReviewReports([]);
       setReviewSummary(null);
+      setReviewCompliance(null);
       setSelectedReviewReport(null);
       setFieldErrors({});
       setFormMessage(null);
@@ -1575,6 +1597,113 @@ const MissionaryReports = () => {
                   </button>
                 )}
               </form>
+
+              {reviewCompliance && (
+                <section
+                  className="dr-card dr-compliance-card"
+                  aria-label="Monthly submission compliance"
+                >
+                  <div className="dr-card-head">
+                    <div>
+                      <div className="dr-eyebrow">
+                        Submission compliance · {formatReportingPeriod(reviewCompliance.period)}
+                      </div>
+                      <h2 style={{ fontSize: '1.15rem', margin: '4px 0 2px' }}>
+                        {reviewCompliance.total_active_missionaries === 0
+                          ? 'No active missionary accounts'
+                          : `${reviewCompliance.submitted_count} of ${reviewCompliance.total_active_missionaries} active ${
+                              reviewCompliance.total_active_missionaries === 1
+                                ? 'missionary'
+                                : 'missionaries'
+                            } submitted`}
+                      </h2>
+                      <div className="dr-card-desc">
+                        {reviewCompliance.compliance_rate !== null
+                          ? `${reviewCompliance.compliance_rate}% submission rate · `
+                          : ''}
+                        {reviewCompliance.missing_count} outstanding for{' '}
+                        {formatReportingPeriod(reviewCompliance.period)}. Unsubmitted missionary
+                        drafts remain private.
+                      </div>
+                    </div>
+                    <div className="dr-compliance-head-actions">
+                      {reviewCompliance.total_active_missionaries === 0 ? (
+                        <span className="dr-pill draft">No accounts</span>
+                      ) : reviewCompliance.missing_count === 0 ? (
+                        <span className="dr-pill reviewed">All submitted</span>
+                      ) : (
+                        <span className="dr-pill missing">
+                          {reviewCompliance.missing_count} missing
+                        </span>
+                      )}
+                      {reviewCompliance.missing_missionaries.length > 0 && (
+                        <button
+                          type="button"
+                          className="dr-btn"
+                          onClick={() => setShowMissingMissionaries(prev => !prev)}
+                        >
+                          {showMissingMissionaries
+                            ? 'Hide outstanding list'
+                            : 'Show outstanding list'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {reviewCompliance.total_active_missionaries === 0 ? (
+                    <div className="dr-compliance-empty">
+                      No active missionary accounts are currently configured.
+                    </div>
+                  ) : reviewCompliance.missing_count === 0 ? (
+                    <div className="dr-compliance-complete">
+                      All active missionaries have submitted a report for{' '}
+                      {formatReportingPeriod(reviewCompliance.period)}.
+                    </div>
+                  ) : (
+                    showMissingMissionaries && (
+                      <div style={{ overflowX: 'auto' }}>
+                        <table className="dr-table">
+                          <thead>
+                            <tr>
+                              <th>Missionary</th>
+                              <th>Username</th>
+                              <th>Default ministry context</th>
+                              <th>Email</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {reviewCompliance.missing_missionaries.map(missionary => (
+                              <tr key={missionary.id}>
+                                <td>
+                                  <strong>{missionary.full_name}</strong>
+                                </td>
+                                <td>{missionary.username}</td>
+                                <td>{missionary.default_ministry_context || '—'}</td>
+                                <td>
+                                  {missionary.email ? (
+                                    <a
+                                      className="dr-compliance-email"
+                                      href={`mailto:${missionary.email}?subject=${encodeURIComponent(
+                                        `Discipleship Report Follow-up — ${formatReportingPeriod(
+                                          reviewCompliance.period,
+                                        )}`,
+                                      )}`}
+                                    >
+                                      {missionary.email}
+                                    </a>
+                                  ) : (
+                                    '—'
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )
+                  )}
+                </section>
+              )}
 
               {reviewSummary && reviewSummary.total_reports > 0 && (
                 <section className="dr-card dr-summary-card" aria-label="Monthly discipleship summary">
