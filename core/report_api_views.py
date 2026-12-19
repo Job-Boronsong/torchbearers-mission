@@ -819,11 +819,48 @@ def _filter_review_queryset(request):
     )
 
     period_filter = (request.GET.get("period") or "").strip()
+    from_period_filter = (request.GET.get("from_period") or "").strip()
+    to_period_filter = (request.GET.get("to_period") or "").strip()
+
+    if period_filter and (from_period_filter or to_period_filter):
+        return (
+            None,
+            None,
+            _json_response(
+                {"error": "Use either 'period' or 'from_period'/'to_period', not both."},
+                status=400,
+            ),
+        )
+
     if period_filter:
         period_date, period_err = _parse_reporting_period(period_filter)
         if period_err:
             return None, None, _json_response({"error": period_err}, status=400)
         qs = qs.filter(reporting_period=period_date)
+    else:
+        from_date = None
+        to_date = None
+        if from_period_filter:
+            from_date, from_err = _parse_reporting_period(from_period_filter)
+            if from_err:
+                return None, None, _json_response({"error": f"Invalid from_period: {from_err}"}, status=400)
+        if to_period_filter:
+            to_date, to_err = _parse_reporting_period(to_period_filter)
+            if to_err:
+                return None, None, _json_response({"error": f"Invalid to_period: {to_err}"}, status=400)
+        if from_date and to_date and from_date > to_date:
+            return (
+                None,
+                None,
+                _json_response(
+                    {"error": "Start period (from_period) cannot be later than end period (to_period)."},
+                    status=400,
+                ),
+            )
+        if from_date:
+            qs = qs.filter(reporting_period__gte=from_date)
+        if to_date:
+            qs = qs.filter(reporting_period__lte=to_date)
 
     status_filter = (request.GET.get("status") or "").strip().lower()
     if status_filter:
@@ -853,6 +890,8 @@ def _filter_review_queryset(request):
 
     filters_meta = {
         "period": period_filter,
+        "from_period": from_period_filter,
+        "to_period": to_period_filter,
         "status": status_filter,
         "q": search,
     }
@@ -893,7 +932,16 @@ def api_review_reports_export(request):
     if filter_error:
         return filter_error
 
-    period_slug = filters_meta["period"] or "all-periods"
+    if filters_meta["period"]:
+        period_slug = filters_meta["period"]
+    elif filters_meta["from_period"] and filters_meta["to_period"]:
+        period_slug = f"{filters_meta['from_period']}-to-{filters_meta['to_period']}"
+    elif filters_meta["from_period"]:
+        period_slug = f"from-{filters_meta['from_period']}"
+    elif filters_meta["to_period"]:
+        period_slug = f"through-{filters_meta['to_period']}"
+    else:
+        period_slug = "all-periods"
     prefix = "discipleship-summary" if mode == "summary" else "discipleship-reports"
     filename = f"{prefix}-{period_slug}.csv"
     return build_discipleship_csv_response(qs, filename=filename, mode=mode)

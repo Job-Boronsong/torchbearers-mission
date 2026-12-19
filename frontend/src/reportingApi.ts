@@ -172,27 +172,37 @@ export const updateMyReport = async (
   return data.report;
 };
 
-export const listReviewReports = async (filters: {
+export interface ReviewFilterParams {
   period?: string;
+  from_period?: string;
+  to_period?: string;
   status?: string;
   q?: string;
-} = {}): Promise<ReviewQueueResponse> => {
+}
+
+const buildReviewFilterQuery = (filters: ReviewFilterParams): Record<string, string> => {
   const params: Record<string, string> = {};
   if (filters.period) params.period = filters.period;
+  if (filters.from_period) params.from_period = filters.from_period;
+  if (filters.to_period) params.to_period = filters.to_period;
   if (filters.status) params.status = filters.status;
   if (filters.q) params.q = filters.q;
+  return params;
+};
+
+export const listReviewReports = async (
+  filters: ReviewFilterParams = {},
+): Promise<ReviewQueueResponse> => {
+  const params = buildReviewFilterQuery(filters);
   const { data } = await privateApi.get<ReviewQueueResponse>('/reports/review/', { params });
   return data;
 };
 
 export const downloadReviewReportsCsv = async (
-  filters: { period?: string; status?: string; q?: string } = {},
+  filters: ReviewFilterParams = {},
   mode: 'reports' | 'summary' = 'reports',
 ): Promise<string> => {
-  const params: Record<string, string> = { mode };
-  if (filters.period) params.period = filters.period;
-  if (filters.status) params.status = filters.status;
-  if (filters.q) params.q = filters.q;
+  const params: Record<string, string> = { mode, ...buildReviewFilterQuery(filters) };
 
   const response = await privateApi.get<Blob>('/reports/review/export/', {
     params,
@@ -201,7 +211,16 @@ export const downloadReviewReportsCsv = async (
 
   const disposition = String(response.headers['content-disposition'] ?? '');
   const filenameMatch = /filename="?([^";]+)"?/i.exec(disposition);
-  const periodSlug = filters.period || 'all-periods';
+  let periodSlug = 'all-periods';
+  if (filters.period) {
+    periodSlug = filters.period;
+  } else if (filters.from_period && filters.to_period) {
+    periodSlug = `${filters.from_period}-to-${filters.to_period}`;
+  } else if (filters.from_period) {
+    periodSlug = `from-${filters.from_period}`;
+  } else if (filters.to_period) {
+    periodSlug = `through-${filters.to_period}`;
+  }
   const fallbackName =
     mode === 'summary'
       ? `discipleship-summary-${periodSlug}.csv`

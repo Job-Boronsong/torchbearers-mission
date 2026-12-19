@@ -159,7 +159,8 @@ const MissionaryReports = () => {
   const [reviewLoading, setReviewLoading] = useState(false);
   const [reviewExporting, setReviewExporting] = useState<'reports' | 'summary' | null>(null);
   const [showSummaryDetails, setShowSummaryDetails] = useState(true);
-  const [reviewFilterPeriod, setReviewFilterPeriod] = useState('');
+  const [reviewFilterFromPeriod, setReviewFilterFromPeriod] = useState('');
+  const [reviewFilterToPeriod, setReviewFilterToPeriod] = useState('');
   const [reviewFilterStatus, setReviewFilterStatus] = useState('');
   const [reviewFilterQuery, setReviewFilterQuery] = useState('');
   const [selectedReviewReport, setSelectedReviewReport] = useState<DiscipleshipReportDetail | null>(null);
@@ -183,9 +184,21 @@ const MissionaryReports = () => {
 
   const loadReviewQueue = useCallback(
     async (
-      filters?: { period?: string; status?: string; q?: string },
+      filters?: {
+        from_period?: string;
+        to_period?: string;
+        status?: string;
+        q?: string;
+      },
       options?: { clearBanner?: boolean },
     ) => {
+      if (filters?.from_period && filters?.to_period && filters.from_period > filters.to_period) {
+        setReviewBanner({
+          type: 'error',
+          text: 'Start month (From) cannot be later than end month (To).',
+        });
+        return;
+      }
       setReviewLoading(true);
       if (options?.clearBanner !== false) {
         setReviewBanner(null);
@@ -208,12 +221,24 @@ const MissionaryReports = () => {
   );
 
   const handleExportCsv = async (mode: 'reports' | 'summary') => {
+    if (
+      reviewFilterFromPeriod &&
+      reviewFilterToPeriod &&
+      reviewFilterFromPeriod > reviewFilterToPeriod
+    ) {
+      setReviewBanner({
+        type: 'error',
+        text: 'Start month (From) cannot be later than end month (To).',
+      });
+      return;
+    }
     setReviewExporting(mode);
     setReviewBanner(null);
     try {
       const filename = await downloadReviewReportsCsv(
         {
-          period: reviewFilterPeriod,
+          from_period: reviewFilterFromPeriod,
+          to_period: reviewFilterToPeriod,
           status: reviewFilterStatus,
           q: reviewFilterQuery,
         },
@@ -411,7 +436,8 @@ const MissionaryReports = () => {
       await loadMyReports();
       if (user.can_review_reports) {
         await loadReviewQueue({
-          period: reviewFilterPeriod,
+          from_period: reviewFilterFromPeriod,
+          to_period: reviewFilterToPeriod,
           status: reviewFilterStatus,
           q: reviewFilterQuery,
         });
@@ -473,11 +499,15 @@ const MissionaryReports = () => {
         type: 'success',
         text: 'Report marked as reviewed and review notes saved.',
       });
-      await loadReviewQueue({
-        period: reviewFilterPeriod,
-        status: reviewFilterStatus,
-        q: reviewFilterQuery,
-      });
+      await loadReviewQueue(
+        {
+          from_period: reviewFilterFromPeriod,
+          to_period: reviewFilterToPeriod,
+          status: reviewFilterStatus,
+          q: reviewFilterQuery,
+        },
+        { clearBanner: false },
+      );
     } catch (err) {
       const { data } = extractApiError(err);
       setReviewBanner({
@@ -695,7 +725,8 @@ const MissionaryReports = () => {
                 setActiveTab('review');
                 setSelectedReviewReport(null);
                 void loadReviewQueue({
-                  period: reviewFilterPeriod,
+                  from_period: reviewFilterFromPeriod,
+                  to_period: reviewFilterToPeriod,
                   status: reviewFilterStatus,
                   q: reviewFilterQuery,
                 });
@@ -1427,19 +1458,33 @@ const MissionaryReports = () => {
                 onSubmit={e => {
                   e.preventDefault();
                   void loadReviewQueue({
-                    period: reviewFilterPeriod,
+                    from_period: reviewFilterFromPeriod,
+                    to_period: reviewFilterToPeriod,
                     status: reviewFilterStatus,
                     q: reviewFilterQuery,
                   });
                 }}
               >
-                <div className="dr-field" style={{ minWidth: 160 }}>
-                  <label htmlFor="filter-period">Period</label>
+                <div className="dr-field" style={{ minWidth: 155 }}>
+                  <label htmlFor="filter-from-period">From month</label>
                   <input
-                    id="filter-period"
+                    id="filter-from-period"
                     type="month"
-                    value={reviewFilterPeriod}
-                    onChange={e => setReviewFilterPeriod(e.target.value)}
+                    min="2020-01"
+                    max={currentYearMonth}
+                    value={reviewFilterFromPeriod}
+                    onChange={e => setReviewFilterFromPeriod(e.target.value)}
+                  />
+                </div>
+                <div className="dr-field" style={{ minWidth: 155 }}>
+                  <label htmlFor="filter-to-period">To month</label>
+                  <input
+                    id="filter-to-period"
+                    type="month"
+                    min="2020-01"
+                    max={currentYearMonth}
+                    value={reviewFilterToPeriod}
+                    onChange={e => setReviewFilterToPeriod(e.target.value)}
                   />
                 </div>
                 <div className="dr-field" style={{ minWidth: 150 }}>
@@ -1454,7 +1499,7 @@ const MissionaryReports = () => {
                     <option value="reviewed">Reviewed</option>
                   </select>
                 </div>
-                <div className="dr-field" style={{ flex: 1, minWidth: 200 }}>
+                <div className="dr-field" style={{ flex: 1, minWidth: 180 }}>
                   <label htmlFor="filter-search">Search missionary or church</label>
                   <input
                     id="filter-search"
@@ -1467,6 +1512,24 @@ const MissionaryReports = () => {
                 <button type="submit" className="dr-btn primary">
                   Filter
                 </button>
+                {(reviewFilterFromPeriod ||
+                  reviewFilterToPeriod ||
+                  reviewFilterStatus ||
+                  reviewFilterQuery) && (
+                  <button
+                    type="button"
+                    className="dr-btn"
+                    onClick={() => {
+                      setReviewFilterFromPeriod('');
+                      setReviewFilterToPeriod('');
+                      setReviewFilterStatus('');
+                      setReviewFilterQuery('');
+                      void loadReviewQueue({});
+                    }}
+                  >
+                    Clear
+                  </button>
+                )}
               </form>
 
               {reviewSummary && reviewSummary.total_reports > 0 && (
@@ -1474,9 +1537,15 @@ const MissionaryReports = () => {
                   <div className="dr-card-head">
                     <div>
                       <div className="dr-eyebrow">
-                        {reviewFilterPeriod
-                          ? `Period totals · ${formatReportingPeriod(reviewFilterPeriod)}`
-                          : 'Filtered totals'}
+                        {reviewFilterFromPeriod && reviewFilterToPeriod
+                          ? reviewFilterFromPeriod === reviewFilterToPeriod
+                            ? `Period totals · ${formatReportingPeriod(reviewFilterFromPeriod)}`
+                            : `Period totals · ${formatReportingPeriod(reviewFilterFromPeriod)} – ${formatReportingPeriod(reviewFilterToPeriod)}`
+                          : reviewFilterFromPeriod
+                            ? `Period totals · From ${formatReportingPeriod(reviewFilterFromPeriod)}`
+                            : reviewFilterToPeriod
+                              ? `Period totals · Through ${formatReportingPeriod(reviewFilterToPeriod)}`
+                              : 'Filtered totals'}
                       </div>
                       <h2 style={{ fontSize: '1.15rem', margin: '4px 0 2px' }}>
                         Discipleship summary ({reviewSummary.total_reports}{' '}
