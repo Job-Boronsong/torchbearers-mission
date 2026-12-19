@@ -138,11 +138,54 @@ export const ALL_MANDATORY_KEYS = MANDATORY_GROUPS.flatMap(g => g.indicators.map
 export const ALL_OPTIONAL_KEYS = OPTIONAL_GROUPS.flatMap(g => g.indicators.map(i => i.key));
 export const ALL_NARRATIVE_KEYS = NARRATIVE_INDICATORS.map(n => n.key);
 
-export const getCurrentYearMonth = (): string => {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  return `${year}-${month}`;
+export type ReviewPeriodPresetKey = 'this-month' | 'last-quarter' | 'ytd';
+
+export interface ReviewPeriodPreset {
+  key: ReviewPeriodPresetKey;
+  label: string;
+  fromPeriod: string;
+  toPeriod: string;
+}
+
+const formatYearMonth = (year: number, month: number): string =>
+  `${year}-${String(month).padStart(2, '0')}`;
+
+export const getCurrentYearMonth = (referenceDate: Date = new Date()): string =>
+  formatYearMonth(referenceDate.getFullYear(), referenceDate.getMonth() + 1);
+
+export const getReviewPeriodPresets = (
+  referenceDate: Date = new Date(),
+): ReviewPeriodPreset[] => {
+  const year = referenceDate.getFullYear();
+  const monthIndex = referenceDate.getMonth();
+  const month = monthIndex + 1;
+  const currentPeriod = formatYearMonth(year, month);
+
+  const currentQuarter = Math.floor(monthIndex / 3);
+  const lastQuarterYear = currentQuarter === 0 ? year - 1 : year;
+  const lastQuarterStartMonth = currentQuarter === 0 ? 10 : (currentQuarter - 1) * 3 + 1;
+  const lastQuarterEndMonth = lastQuarterStartMonth + 2;
+
+  return [
+    {
+      key: 'this-month',
+      label: 'This Month',
+      fromPeriod: currentPeriod,
+      toPeriod: currentPeriod,
+    },
+    {
+      key: 'last-quarter',
+      label: 'Last Quarter',
+      fromPeriod: formatYearMonth(lastQuarterYear, lastQuarterStartMonth),
+      toPeriod: formatYearMonth(lastQuarterYear, lastQuarterEndMonth),
+    },
+    {
+      key: 'ytd',
+      label: 'Year to Date',
+      fromPeriod: formatYearMonth(year, 1),
+      toPeriod: currentPeriod,
+    },
+  ];
 };
 
 export const formatReportingPeriod = (period: string): string => {

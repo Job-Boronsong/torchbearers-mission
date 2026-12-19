@@ -9,7 +9,9 @@ import {
   OPTIONAL_GROUPS,
   formatReportingPeriod,
   getCurrentYearMonth,
+  getReviewPeriodPresets,
 } from '../discipleshipIndicators';
+import type { ReviewPeriodPreset } from '../discipleshipIndicators';
 import {
   acknowledgeReviewReport,
   createMyReport,
@@ -169,6 +171,7 @@ const MissionaryReports = () => {
   const [reviewBanner, setReviewBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const currentYearMonth = useMemo(() => getCurrentYearMonth(), []);
+  const reviewPeriodPresets = useMemo(() => getReviewPeriodPresets(), []);
 
   const loadMyReports = useCallback(async () => {
     setMyReportsLoading(true);
@@ -219,6 +222,17 @@ const MissionaryReports = () => {
     },
     [],
   );
+
+  const handleApplyReviewPreset = (preset: ReviewPeriodPreset) => {
+    setReviewFilterFromPeriod(preset.fromPeriod);
+    setReviewFilterToPeriod(preset.toPeriod);
+    void loadReviewQueue({
+      from_period: preset.fromPeriod,
+      to_period: preset.toPeriod,
+      status: reviewFilterStatus,
+      q: reviewFilterQuery,
+    });
+  };
 
   const handleExportCsv = async (mode: 'reports' | 'summary') => {
     if (
@@ -1465,6 +1479,36 @@ const MissionaryReports = () => {
                   });
                 }}
               >
+                <div
+                  className="dr-filter-presets"
+                  role="group"
+                  aria-label="Quick date range presets"
+                >
+                  <span className="dr-filter-presets-label">Quick ranges</span>
+                  <div className="dr-filter-presets-buttons">
+                    {reviewPeriodPresets.map(preset => {
+                      const isActive =
+                        reviewFilterFromPeriod === preset.fromPeriod &&
+                        reviewFilterToPeriod === preset.toPeriod;
+                      const rangeTitle =
+                        preset.fromPeriod === preset.toPeriod
+                          ? formatReportingPeriod(preset.fromPeriod)
+                          : `${formatReportingPeriod(preset.fromPeriod)} – ${formatReportingPeriod(preset.toPeriod)}`;
+                      return (
+                        <button
+                          key={preset.key}
+                          type="button"
+                          className={`dr-preset-btn ${isActive ? 'active' : ''}`}
+                          aria-pressed={isActive}
+                          title={rangeTitle}
+                          onClick={() => handleApplyReviewPreset(preset)}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
                 <div className="dr-field" style={{ minWidth: 155 }}>
                   <label htmlFor="filter-from-period">From month</label>
                   <input
