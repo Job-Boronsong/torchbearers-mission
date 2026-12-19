@@ -473,11 +473,14 @@ const MissionaryReports = () => {
         type: 'success',
         text: 'Report marked as reviewed and review notes saved.',
       });
-      await loadReviewQueue({
-        period: reviewFilterPeriod,
-        status: reviewFilterStatus,
-        q: reviewFilterQuery,
-      });
+      await loadReviewQueue(
+        {
+          period: reviewFilterPeriod,
+          status: reviewFilterStatus,
+          q: reviewFilterQuery,
+        },
+        { clearBanner: false },
+      );
     } catch (err) {
       const { data } = extractApiError(err);
       setReviewBanner({
