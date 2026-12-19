@@ -1012,4 +1012,227 @@ class DiscipleshipReportingSecurityAndWorkflowTests(TestCase):
         self.assertEqual(resp.json()["report"]["status"], "submitted")
         mock_send_mail.assert_called_once()
 
+    def test_review_summary_preserves_zero_vs_blank_and_excludes_drafts(self):
+        # Missionary A submits a report with explicit 0 for further_engagement and blank for inactive_people
+        self.client.force_login(self.missionary_a)
+        payload_a = self._complete_payload(period=self.current_period, action="submit", zero_all=True)
+        payload_a["mandatory"]["people_reached"] = 10
+        payload_a["mandatory"]["heard_gospel"] = 0
+        payload_a["optional"] = {"further_engagement": 0, "new_believers_attending": None, "inactive_people": None}
+        resp_a = self.client.post(
+            reverse("api_missionary_reports"),
+            data=json.dumps(payload_a),
+            content_type="application/json",
+        )
+        self.assertEqual(resp_a.status_code, 201)
+
+        # Missionary A also saves an unsubmitted draft for previous_period (must be excluded)
+        draft_resp = self.client.post(
+            reverse("api_missionary_reports"),
+            data=json.dumps({
+                "action": "draft",
+                "reporting_period": self.previous_period,
+                "church_context": "Unsubmitted Draft",
+                "mandatory": {"people_reached": 999},
+                "optional": {"inactive_people": 77},
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(draft_resp.status_code, 201)
+
+        # Missionary B submits for current_period with further_engagement blank and new_believers_attending=4
+        self.client.force_login(self.missionary_b)
+        payload_b = self._complete_payload(period=self.current_period, action="submit", zero_all=True)
+        payload_b["mandatory"]["people_reached"] = 15
+        payload_b["mandatory"]["heard_gospel"] = 0
+        payload_b["optional"] = {"further_engagement": None, "new_believers_attending": 4, "inactive_people": None}
+        resp_b = self.client.post(
+            reverse("api_missionary_reports"),
+            data=json.dumps(payload_b),
+            content_type="application/json",
+        )
+        self.assertEqual(resp_b.status_code, 201)
+
+        # Authorized reviewer fetches summary for current_period
+        self.client.force_login(self.reviewer)
+        review_resp = self.client.get(reverse("api_review_reports"), {"period": self.current_period})
+        self.assertEqual(review_resp.status_code, 200)
+        summary = review_resp.json()["summary"]
+
+        self.assertEqual(summary["total_reports"], 2)
+        self.assertEqual(summary["submitted_count"], 2)
+        self.assertEqual(summary["reviewed_count"], 0)
+
+        # Mandatory totals: 10 + 15 = 25; heard_gospel: 0 + 0 = 0 (2 zero, 0 blank)
+        self.assertEqual(summary["mandatory"]["people_reached"]["total"], 25)
+        self.assertEqual(summary["mandatory"]["heard_gospel"]["total"], 0)
+        self.assertEqual(summary["mandatory"]["heard_gospel"]["reported_count"], 2)
+        self.assertEqual(summary["mandatory"]["heard_gospel"]["zero_count"], 2)
+        self.assertEqual(summary["mandatory"]["heard_gospel"]["blank_count"], 0)
+
+        # Optional: further_engagement reported as 0 once and blank once -> total 0, reported 1, blank 1
+        self.assertEqual(summary["optional"]["further_engagement"]["total"], 0)
+        self.assertEqual(summary["optional"]["further_engagement"]["reported_count"], 1)
+        self.assertEqual(summary["optional"]["further_engagement"]["zero_count"], 1)
+        self.assertEqual(summary["optional"]["further_engagement"]["blank_count"], 1)
+
+        # Optional: new_believers_attending reported as 4 once and blank once -> total 4
+        self.assertEqual(summary["optional"]["new_believers_attending"]["total"], 4)
+        self.assertEqual(summary["optional"]["new_believers_attending"]["reported_count"], 1)
+        self.assertEqual(summary["optional"]["new_believers_attending"]["blank_count"], 1)
+
+        # Optional: inactive_people blank on ALL matching reports -> total MUST be None (never 0)
+        self.assertIsNone(summary["optional"]["inactive_people"]["total"])
+        self.assertEqual(summary["optional"]["inactive_people"]["reported_count"], 0)
+        self.assertEqual(summary["optional"]["inactive_people"]["blank_count"], 2)
+
+    def test_review_csv_export_permissions_headers_and_zero_vs_blank(self):
+        import csv as csv_mod
+        import io
+
+        export_url = reverse("api_review_reports_export")
+
+        # Unauthenticated -> 401 + no-store
+        unauth = self.client.get(export_url)
+        self.assertEqual(unauth.status_code, 401)
+        self.assertIn("no-store", unauth["Cache-Control"])
+
+        # Missionary-only -> 403 + no-store
+        self.client.force_login(self.missionary_a)
+        m_resp = self.client.get(export_url)
+        self.assertEqual(m_resp.status_code, 403)
+        self.assertIn("no-store", m_resp["Cache-Control"])
+
+        # Non-reviewer staff -> 403 + no-store
+        self.client.force_login(self.regular_staff)
+        s_resp = self.client.get(export_url)
+        self.assertEqual(s_resp.status_code, 403)
+        self.assertIn("no-store", s_resp["Cache-Control"])
+
+        # Create one submitted report with explicit 0, blank optional, and a formula-like church name
+        self.client.force_login(self.missionary_a)
+        payload = self._complete_payload(period=self.current_period, action="submit", zero_all=True)
+        payload["church_context"] = "=HYPERLINK(\"http://evil.example\")"
+        payload["mandatory"]["people_reached"] = 0
+        payload["mandatory"]["heard_gospel"] = 7
+        payload["optional"] = {"further_engagement": 0, "inactive_people": None}
+        create_resp = self.client.post(
+            reverse("api_missionary_reports"),
+            data=json.dumps(payload),
+            content_type="application/json",
+        )
+        self.assertEqual(create_resp.status_code, 201)
+
+        # Create an unsubmitted draft that must NEVER appear in CSV export
+        self.client.post(
+            reverse("api_missionary_reports"),
+            data=json.dumps({
+                "action": "draft",
+                "reporting_period": self.previous_period,
+                "church_context": "Secret Draft Church",
+                "mandatory": {"people_reached": 99},
+            }),
+            content_type="application/json",
+        )
+
+        # Authorized reviewer downloads reports CSV filtered by current_period
+        self.client.force_login(self.reviewer)
+        csv_resp = self.client.get(export_url, {"period": self.current_period})
+        self.assertEqual(csv_resp.status_code, 200)
+        self.assertTrue(csv_resp["Content-Type"].startswith("text/csv"))
+        self.assertIn(f'discipleship-reports-{self.current_period}.csv', csv_resp["Content-Disposition"])
+        self.assertEqual(csv_resp["Cache-Control"], "no-store, private")
+        self.assertEqual(csv_resp["Pragma"], "no-cache")
+        self.assertIn("Cookie", csv_resp["Vary"])
+
+        rows = list(csv_mod.DictReader(io.StringIO(csv_resp.content.decode("utf-8"))))
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["Reporting Period"], self.current_period)
+        # Spreadsheet formula injection neutralized
+        self.assertTrue(row["Church / Ministry Context"].startswith("'="))
+        # Explicit 0 stays "0"; blank optional stays ""
+        self.assertEqual(row["Number of people reached"], "0")
+        self.assertEqual(row["Number of people who heard the Gospel"], "7")
+        self.assertEqual(row["Number of people who expressed interest in further engagement"], "0")
+        self.assertEqual(row["Number of people who stopped responding or became inactive"], "")
+
+        # Authorized reviewer downloads summary CSV
+        summary_resp = self.client.get(
+            export_url,
+            {"period": self.current_period, "mode": "summary"},
+        )
+        self.assertEqual(summary_resp.status_code, 200)
+        self.assertEqual(summary_resp["Cache-Control"], "no-store, private")
+        self.assertIn(f'discipleship-summary-{self.current_period}.csv', summary_resp["Content-Disposition"])
+
+        summary_rows = {
+            r["Indicator"]: r
+            for r in csv_mod.DictReader(io.StringIO(summary_resp.content.decode("utf-8")))
+        }
+        self.assertEqual(summary_rows["Number of people reached"]["Total"], "0")
+        self.assertEqual(summary_rows["Number of people reached"]["Explicit Zero Reports"], "1")
+        self.assertEqual(summary_rows["Number of people who heard the Gospel"]["Total"], "7")
+        self.assertEqual(
+            summary_rows["Number of people who expressed interest in further engagement"]["Total"],
+            "0",
+        )
+        # All-blank optional indicator MUST have empty Total "" (not "0")
+        self.assertEqual(
+            summary_rows["Number of people who stopped responding or became inactive"]["Total"],
+            "",
+        )
+        self.assertEqual(
+            summary_rows["Number of people who stopped responding or became inactive"]["Blank / Not Applicable Reports"],
+            "1",
+        )
+
+    def test_admin_csv_export_action_enforces_reviewer_permissions_and_zero_vs_blank(self):
+        import csv as csv_mod
+        import io
+        from django.contrib.admin.sites import AdminSite
+        from django.test import RequestFactory
+        from .admin import DiscipleshipReportAdmin, export_discipleship_reports_csv
+
+        self.client.force_login(self.missionary_a)
+        submitted_resp = self.client.post(
+            reverse("api_missionary_reports"),
+            data=json.dumps(self._complete_payload(period=self.current_period, action="submit", zero_all=True)),
+            content_type="application/json",
+        )
+        self.assertEqual(submitted_resp.status_code, 201)
+        self.client.post(
+            reverse("api_missionary_reports"),
+            data=json.dumps({
+                "action": "draft",
+                "reporting_period": self.previous_period,
+                "church_context": "Draft Excluded From Admin Export",
+                "mandatory": {"people_reached": 42},
+            }),
+            content_type="application/json",
+        )
+
+        factory = RequestFactory()
+        model_admin = DiscipleshipReportAdmin(DiscipleshipReport, AdminSite())
+        all_qs = DiscipleshipReport.objects.all()
+
+        # Non-reviewer staff denied
+        denied_req = factory.post("/admin/core/discipleshipreport/")
+        denied_req.user = self.regular_staff
+        denied_resp = export_discipleship_reports_csv(model_admin, denied_req, all_qs)
+        self.assertEqual(denied_resp.status_code, 403)
+
+        # Authorized reviewer receives CSV without drafts, preserving 0 vs blank and no-store headers
+        ok_req = factory.post("/admin/core/discipleshipreport/")
+        ok_req.user = self.reviewer
+        ok_resp = export_discipleship_reports_csv(model_admin, ok_req, all_qs)
+        self.assertEqual(ok_resp.status_code, 200)
+        self.assertEqual(ok_resp["Cache-Control"], "no-store, private")
+        rows = list(csv_mod.DictReader(io.StringIO(ok_resp.content.decode("utf-8"))))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["Number of people reached"], "0")
+        self.assertEqual(rows[0]["Number of people who expressed interest in further engagement"], "0")
+        self.assertEqual(rows[0]["Number of new believers attending church"], "")
+
+
 

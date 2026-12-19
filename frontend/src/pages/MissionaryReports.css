@@ -724,6 +724,25 @@
   font-style: italic;
 }
 
+.dr-review-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+
+.dr-export-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.dr-summary-card {
+  margin-bottom: 18px;
+}
+
 @media (max-width: 860px) {
   .dr-shell {
     grid-template-columns: 1fr;
