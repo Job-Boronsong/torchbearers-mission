@@ -1,5 +1,5 @@
 from django.urls import path
-from . import api_views, report_api_views
+from . import api_views, kobo_api_views, report_api_views
 
 urlpatterns = [
     path("home/", api_views.api_home, name="api_home"),
@@ -31,4 +31,10 @@ urlpatterns = [
     path("reports/review/compliance/", report_api_views.api_review_compliance, name="api_review_compliance"),
     path("reports/review/<int:report_id>/", report_api_views.api_review_report_detail, name="api_review_report_detail"),
     path("reports/review/<int:report_id>/acknowledge/", report_api_views.api_review_report_acknowledge, name="api_review_report_acknowledge"),
-]
+
+      # KoboToolbox integration (Option A config status + Option B webhook & REST sync)
+      path("kobo/config/", kobo_api_views.api_kobo_config, name="api_kobo_config"),
+      path("kobo/webhook/", kobo_api_views.api_kobo_webhook, name="api_kobo_webhook"),
+      path("kobo/sync/", kobo_api_views.api_kobo_sync, name="api_kobo_sync"),
+    ]
+    
