@@ -313,6 +313,24 @@ class UserProfile(models.Model):
         blank=True,
         help_text="Optional default church or ministry context prefilled on new reports.",
     )
+      ROLE_MISSIONARY = "missionary"
+      ROLE_ASSISTANT_SECRETARY = "assistant_secretary"
+      ROLE_MISSION_SECRETARY = "mission_secretary"
+      ROLE_CHOICES = (
+          (ROLE_MISSIONARY, "Missionary"),
+          (ROLE_ASSISTANT_SECRETARY, "Assistant Mission Secretary"),
+          (ROLE_MISSION_SECRETARY, "Mission Secretary"),
+      )
+      role = models.CharField(max_length=32, choices=ROLE_CHOICES, default=ROLE_MISSIONARY)
+      station_name = models.CharField(max_length=200, blank=True, default="")
+      district_name = models.CharField(max_length=200, blank=True, default="")
+      region_name = models.CharField(max_length=200, blank=True, default="")
+      kobo_username = models.CharField(
+          max_length=150,
+          blank=True,
+          default="",
+          help_text="Authorised KoboToolbox reporter username mapped to this TMMS account.",
+      )
 
     def __str__(self):
         return self.user.username
@@ -507,13 +525,25 @@ MIN_REPORTING_YEAR = 2020
 
 class DiscipleshipReport(models.Model):
     STATUS_DRAFT = "draft"
-    STATUS_SUBMITTED = "submitted"
-    STATUS_REVIEWED = "reviewed"
-    STATUS_CHOICES = (
-        (STATUS_DRAFT, "Draft"),
-        (STATUS_SUBMITTED, "Submitted"),
-        (STATUS_REVIEWED, "Reviewed"),
-    )
+      STATUS_SUBMITTED = "submitted"
+      STATUS_SECRETARY_REVIEWED = "secretary_reviewed"
+      STATUS_REFERRED_BACK = "referred_back"
+      STATUS_REVIEWED = "reviewed"
+      STATUS_CHOICES = (
+          (STATUS_DRAFT, "Draft"),
+          (STATUS_SUBMITTED, "Submitted"),
+          (STATUS_SECRETARY_REVIEWED, "Secretary Reviewed"),
+          (STATUS_REFERRED_BACK, "Referred Back"),
+          (STATUS_REVIEWED, "Approved"),
+      )
+      SOURCE_TMMS = "tmms"
+      SOURCE_KOBO_WEBHOOK = "kobo_webhook"
+      SOURCE_KOBO_API = "kobo_api"
+      SOURCE_CHOICES = (
+          (SOURCE_TMMS, "TMMS Portal"),
+          (SOURCE_KOBO_WEBHOOK, "Kobo Webhook"),
+          (SOURCE_KOBO_API, "Kobo REST API"),
+      )
 
     missionary = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -533,6 +563,13 @@ class DiscipleshipReport(models.Model):
         blank=True,
         help_text="Church or ministry context for this reporting period.",
     )
+      station_name = models.CharField(max_length=200, blank=True, default="")
+      district_name = models.CharField(max_length=200, blank=True, default="")
+      region_name = models.CharField(max_length=200, blank=True, default="")
+      source = models.CharField(max_length=24, choices=SOURCE_CHOICES, default=SOURCE_TMMS)
+      kobo_submission_id = models.CharField(max_length=128, null=True, blank=True, unique=True)
+      kobo_instance_uuid = models.CharField(max_length=128, null=True, blank=True)
+      kobo_submitted_by = models.CharField(max_length=150, blank=True, default="")
     status = models.CharField(
         max_length=20,
         choices=STATUS_CHOICES,
@@ -649,3 +686,36 @@ class DiscipleshipReport(models.Model):
     def __str__(self):
         display_name = self.missionary_name or self.missionary.get_full_name() or self.missionary.username
         return f"{display_name} — {self.reporting_period_str} ({self.get_status_display()})"
+
+
+    class KoboSyncLog(models.Model):
+      """Audit log for KoboToolbox webhook receipts and REST API sync runs."""
+
+      MODE_WEBHOOK = "webhook"
+      MODE_REST_SYNC = "rest_sync"
+      MODE_CHOICES = (
+          (MODE_WEBHOOK, "Webhook"),
+          (MODE_REST_SYNC, "REST API Sync"),
+      )
+
+      mode = models.CharField(max_length=24, choices=MODE_CHOICES)
+      status = models.CharField(max_length=24, default="success")
+      imported_count = models.PositiveIntegerField(default=0)
+      duplicate_count = models.PositiveIntegerField(default=0)
+      rejected_count = models.PositiveIntegerField(default=0)
+      message = models.TextField(blank=True, default="")
+      triggered_by = models.ForeignKey(
+          settings.AUTH_USER_MODEL,
+          null=True,
+          blank=True,
+          on_delete=models.SET_NULL,
+          related_name="kobo_sync_logs",
+      )
+      created_at = models.DateTimeField(auto_now_add=True)
+
+      class Meta:
+          ordering = ("-created_at",)
+
+      def __str__(self):
+          return f"{self.mode} ({self.status}) @ {self.created_at:%Y-%m-%d %H:%M}"
+    
